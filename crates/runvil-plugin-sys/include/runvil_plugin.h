@@ -640,9 +640,10 @@ struct RvToolInfo {
    */
   struct RvStr name;
   /**
-   * The name a model calls the tool by: 1 to `RV_MAX_NAME` bytes of
-   * ASCII letters, digits, `_`, and `-`. Empty lets the Host derive it
-   * from the tool's id, as `url_fetch` from `url/fetch`.
+   * The name a model calls the tool by: 1 to `RV_MAX_NAME` bytes
+   * starting with an ASCII letter, followed by ASCII letters, digits, `_`,
+   * and `-`. Empty lets the Host derive it from the tool's id, as
+   * `url_fetch` from `url/fetch`.
    */
   struct RvStr wire_name;
   /**
