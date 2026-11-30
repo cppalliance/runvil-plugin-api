@@ -616,9 +616,10 @@ pub struct RvToolInfo {
     pub flags: RvToolFlags,
     /// The tool's name within its Pack: one name segment, such as `fetch`.
     pub name: RvStr,
-    /// The name a model calls the tool by: 1 to [`RV_MAX_NAME`] bytes of
-    /// ASCII letters, digits, `_`, and `-`. Empty lets the Host derive it
-    /// from the tool's id, as `url_fetch` from `url/fetch`.
+    /// The name a model calls the tool by: 1 to [`RV_MAX_NAME`] bytes
+    /// starting with an ASCII letter, followed by ASCII letters, digits, `_`,
+    /// and `-`. Empty lets the Host derive it from the tool's id, as
+    /// `url_fetch` from `url/fetch`.
     pub wire_name: RvStr,
     /// What the tool does, for a model to read: non-empty, at most
     /// [`RV_MAX_TOOL_TEXT`] bytes.

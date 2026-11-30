@@ -70,7 +70,9 @@ pub(super) unsafe fn add(
         // SAFETY: as above.
         let wire_name = unsafe { WIRE_NAME.read(info.wire_name) }?;
         if !wire_name.is_empty() && !is_valid_wire_name(&wire_name) {
-            return Err("the tool's wire name is not ASCII letters, digits, `_`, and `-`");
+            return Err(
+                "the tool's wire name must start with an ASCII letter and hold only ASCII letters, digits, `_`, and `-`",
+            );
         }
         // SAFETY: as above.
         let description = unsafe { DESCRIPTION.read(info.description) }?;
@@ -139,7 +141,11 @@ mod tests {
             ),
             (
                 Breach::WireName,
-                "the tool's wire name is not ASCII letters, digits, `_`, and `-`",
+                "the tool's wire name must start with an ASCII letter and hold only ASCII letters, digits, `_`, and `-`",
+            ),
+            (
+                Breach::WireNameLeadingDigit,
+                "the tool's wire name must start with an ASCII letter and hold only ASCII letters, digits, `_`, and `-`",
             ),
             (Breach::NoDescription, "the tool's description is empty"),
             (

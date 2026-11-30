@@ -19,9 +19,10 @@ pub struct ToolInfo {
     /// letters, digits, `-`, `_`, and `.`, such as `fetch`. The Host puts
     /// the Pack id before it to form the tool's id, as in `url/fetch`.
     pub name: String,
-    /// The name a model calls the tool by: 1 to 64 bytes of ASCII letters,
-    /// digits, `_`, and `-`. `None` lets the Host derive it from the
-    /// tool's id, as `url_fetch` from `url/fetch`.
+    /// The name a model calls the tool by: 1 to 64 bytes starting with an
+    /// ASCII letter, followed by ASCII letters, digits, `_`, and `-`. `None`
+    /// lets the Host derive it from the tool's id, as `url_fetch` from
+    /// `url/fetch`.
     pub wire_name: Option<String>,
     /// What the tool does, for a model to read: non-empty, at most 65536
     /// bytes.

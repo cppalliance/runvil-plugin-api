@@ -37,15 +37,16 @@ const fn is_segment(bytes: &[u8], from: usize, to: usize) -> bool {
     true
 }
 
-/// Whether `name` is a wire name the Harness accepts: 1 to 64 bytes of
-/// ASCII letters, digits, `_`, and `-`.
+/// Whether `name` is a wire name the Harness accepts: 1 to 64 bytes
+/// starting with an ASCII letter, followed by ASCII letters, digits, `_`,
+/// and `-`.
 #[cfg(any(test, feature = "test-support"))]
 pub(crate) const fn is_valid_wire_name(name: &str) -> bool {
     let bytes = name.as_bytes();
-    if bytes.is_empty() || bytes.len() > RV_MAX_NAME {
+    if bytes.is_empty() || bytes.len() > RV_MAX_NAME || !bytes[0].is_ascii_alphabetic() {
         return false;
     }
-    let mut at = 0;
+    let mut at = 1;
     while at < bytes.len() {
         if !matches!(bytes[at], b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'_' | b'-') {
             return false;
@@ -174,11 +175,21 @@ mod tests {
     }
 
     #[test]
-    fn a_wire_name_is_ascii_letters_digits_underscores_and_hyphens() {
-        for name in ["Read", "StrReplace", "web_fetch", "a-b", "0"] {
+    fn a_wire_name_starts_with_an_ascii_letter_and_holds_letters_digits_underscores_and_hyphens() {
+        for name in ["Read", "StrReplace", "web_fetch", "a-b", "a0"] {
             assert!(is_valid_wire_name(name), "{name}");
         }
-        for name in ["", "web/fetch", "a.b", "a b", "café"] {
+        for name in [
+            "",
+            "0",
+            "0_fetch",
+            "_fetch",
+            "-fetch",
+            "web/fetch",
+            "a.b",
+            "a b",
+            "café",
+        ] {
             assert!(!is_valid_wire_name(name), "{name:?}");
         }
         assert!(is_valid_wire_name(&"a".repeat(RV_MAX_NAME)));

@@ -69,6 +69,8 @@ pub(super) enum Breach {
     ToolTwice,
     /// Adds a tool whose wire name has a `/`.
     WireName,
+    /// Adds a tool whose wire name starts with a digit instead of an ASCII letter.
+    WireNameLeadingDigit,
     /// Adds a tool with an empty description.
     NoDescription,
     /// Adds a tool whose parameters are a JSON array.
@@ -238,7 +240,11 @@ fn tool_info(breach: Breach) -> RvToolInfo {
         size: size_field::<RvToolInfo>(),
         flags: if breach == Breach::ToolFlags { 2 } else { 0 },
         name: text_unless(breach, Breach::ToolName, "tool", "Not A Segment"),
-        wire_name: text_unless(breach, Breach::WireName, "Tool", "web/fetch"),
+        wire_name: match breach {
+            Breach::WireName => rv_str("web/fetch"),
+            Breach::WireNameLeadingDigit => rv_str("0_fetch"),
+            _ => rv_str("Tool"),
+        },
         description: text_unless(breach, Breach::NoDescription, "A fixture tool.", ""),
         parameters: text_unless(breach, Breach::Parameters, "{}", "[]"),
     }
