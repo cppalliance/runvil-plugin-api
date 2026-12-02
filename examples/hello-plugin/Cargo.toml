@@ -14,6 +14,7 @@ crate-type = ["cdylib", "rlib"]
 
 [dependencies]
 runvil-plugin-sdk.workspace = true
+serde_json.workspace = true
 
 [dev-dependencies]
 runvil-plugin-sdk = { workspace = true, features = ["test-support"] }

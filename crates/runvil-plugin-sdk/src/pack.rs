@@ -4,8 +4,8 @@
 use std::future::Future;
 use std::pin::Pin;
 
-use crate::Refusal;
-use crate::tool::{ToolCall, ToolError, ToolInfo, ToolOutput};
+use crate::tool::{ToolCall, ToolError, ToolOutput};
+use crate::{Refusal, ToolInfo};
 
 /// A boxed future that is `Send`, which [`Pack::call`] returns. An
 /// implementation wraps its body in `Box::pin(async move { ... })`.
@@ -119,17 +119,17 @@ pub trait Pack: Send + Sync + 'static {
     ///
     /// - A tool left out of the answer is not shown.
     /// - A tool listed under the `name` of an offered tool is that catalog
-    ///   tool. It may take another `wire_name` and `description`, and its
-    ///   `parameters` stay the offered text, so one catalog name always
-    ///   means one parameter schema. Lua can call it by its id, whatever
-    ///   the model is shown.
+    ///   tool. It may take another `wire_name`, `description`, or metadata,
+    ///   and its `input_schema` stays equal to the offered schema, so one
+    ///   catalog name always means one input schema. Lua can call it by its
+    ///   id, whatever the model is shown.
     /// - A tool listed under a name that no tool of this instance's catalog
     ///   has is a model-facing tool: only a model calls it, and no script
-    ///   can name it. It is how a model is shown other parameters than the
-    ///   catalog's, under a name of its own, and [`Pack::call`] answers its
-    ///   calls by that name. It takes the flags it is given, so a
+    ///   can name it. It is how a model is shown another `input_schema` than
+    ///   the catalog's, under a name of its own, and [`Pack::call`] answers
+    ///   its calls by that name. It takes the flags it is given, so a
     ///   model-facing tool that changes files says so with
-    ///   [`ToolInfo::changes_files`].
+    ///   [`ToolInfo::with_changes_files`].
     /// - A catalog tool the section did not offer in this set may not be
     ///   listed, under its own name or any other that the catalog has: the
     ///   Host fails the round that asked for the render.
@@ -168,10 +168,8 @@ pub struct RenderContext<'a> {
     /// The JSON text of an object that describes the model of the entry's
     /// first round: `server`, `name`, `description`, `context` (the window
     /// in tokens), `thinking` (`"never"`, `"always"`, or `"switchable"`),
-    /// and `provider` when the Host's catalog names one. The SDK needs no
-    /// JSON library, so a Pack parses it with one of its own. A later
-    /// version adds a fact as a new key, so a Pack ignores a key it does
-    /// not know.
+    /// and `provider` when the Host's catalog names one. A later version
+    /// adds a fact as a new key, so a Pack ignores a key it does not know.
     pub model: &'a str,
 }
 

@@ -1,6 +1,5 @@
-//! Whether a text is the JSON of an object, which is the rule a tool's
-//! parameters follow. The Harness parses them with a JSON library; this
-//! crate depends on none, so the fake Host checks the grammar itself.
+//! Whether a text is the JSON of an object, which is the rule a model
+//! description follows in `RV_PACK_RENDER` and `RV_TOOL_CALL`.
 
 /// The deepest nesting of arrays and objects a text may hold. The
 /// Harness's parser refuses the 128th level.

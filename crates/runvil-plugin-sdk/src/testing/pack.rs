@@ -6,19 +6,15 @@
 use std::ffi::c_void;
 
 use runvil_plugin_sys::{
-    RV_MAX_NAME, RV_MAX_TOOL_TEXT, RV_OK, RV_TOOL_CHANGES_FILES, RvStatus, RvStr, RvToolInfo,
+    RV_MAX_NAME, RV_MAX_TOOL_JSON, RV_MAX_TOOL_TEXT, RV_OK, RvStatus, RvStr, RvToolInfo,
 };
 
-use super::json;
 use super::session::{self, Family, Field, PACK_NEW, Shape, answer, field, shape};
 use crate::ToolInfo;
 use crate::names::{is_valid_name, is_valid_wire_name};
 
 const TOOL_INFO: Shape = shape!("add_tool", "info", "RvToolInfo");
-const TOOL_NAME: Field = field!("the tool's name", 64, RV_MAX_NAME);
-const WIRE_NAME: Field = field!("the tool's wire name", 64, RV_MAX_NAME);
-const DESCRIPTION: Field = field!("the tool's description", 65536, RV_MAX_TOOL_TEXT);
-const PARAMETERS: Field = field!("the tool's parameter schema", 65536, RV_MAX_TOOL_TEXT);
+const TOOL_JSON: Field = field!("the tool's JSON", 262_144, RV_MAX_TOOL_JSON);
 
 /// Records the Plugin's refusal to make a Pack instance.
 pub(super) unsafe extern "C" fn refuse(ctx: *mut c_void, reason: RvStr) -> RvStatus {
@@ -45,8 +41,8 @@ pub(super) unsafe extern "C" fn add_tool(ctx: *mut c_void, info: *const RvToolIn
 /// `RV_PACK_RENDER`. `twice` names a repeated name.
 ///
 /// # Safety
-/// `info` must be NULL or point at a readable `RvToolInfo` whose strings
-/// are valid for their lengths, for the duration of the call.
+/// `info` must be NULL or point at a readable `RvToolInfo` whose `json`
+/// string is valid for its length, for the duration of the call.
 pub(super) unsafe fn add(
     ctx: *mut c_void,
     family: &Family,
@@ -56,43 +52,60 @@ pub(super) unsafe fn add(
     answer(ctx, family, |session| {
         // SAFETY: the caller makes `info` readable if it is not NULL.
         let info = unsafe { TOOL_INFO.read(info) }?;
-        if info.flags & !RV_TOOL_CHANGES_FILES != 0 {
-            return Err("the tool's flags set a bit that is not one of the RV_TOOL constants");
+        if info.reserved != 0 {
+            return Err("the info's reserved field is not zero");
         }
-        // SAFETY: the caller makes each string valid for its length.
-        let name = unsafe { TOOL_NAME.read(info.name) }?;
-        if !is_valid_name(&name) {
-            return Err("the tool's name is not one name segment, such as `fetch`");
+        // SAFETY: the caller makes `info.json` valid for its length.
+        let raw_json = unsafe { TOOL_JSON.read(info.json) }?;
+        let tool = serde_json::from_str::<ToolInfo>(&raw_json)
+            .map_err(|_| "the tool's info is not valid ToolInfo JSON")?;
+        validate_tool(&tool, &session.tools, twice)?;
+        session.tools.push(tool);
+        Ok(RV_OK)
+    })
+}
+
+/// Validates a parsed [`ToolInfo`] against the contract's field rules and
+/// checks that `existing` holds no tool with the same `name`.
+fn validate_tool(
+    tool: &ToolInfo,
+    existing: &[ToolInfo],
+    twice: &'static str,
+) -> Result<(), &'static str> {
+    if tool.name.len() > RV_MAX_NAME {
+        return Err("the tool's name is longer than 64 bytes");
+    }
+    if !is_valid_name(&tool.name) {
+        return Err("the tool's name is not one name segment, such as `fetch`");
+    }
+    if existing.iter().any(|held| held.name == tool.name) {
+        return Err(twice);
+    }
+    if let Some(wire) = &tool.wire_name {
+        if wire.len() > RV_MAX_NAME {
+            return Err("the tool's wire name is longer than 64 bytes");
         }
-        if session.tools.iter().any(|tool| tool.name == name) {
-            return Err(twice);
-        }
-        // SAFETY: as above.
-        let wire_name = unsafe { WIRE_NAME.read(info.wire_name) }?;
-        if !wire_name.is_empty() && !is_valid_wire_name(&wire_name) {
+        if !is_valid_wire_name(wire) {
             return Err(
                 "the tool's wire name must start with an ASCII letter and hold only ASCII letters, digits, `_`, and `-`",
             );
         }
-        // SAFETY: as above.
-        let description = unsafe { DESCRIPTION.read(info.description) }?;
-        if description.is_empty() {
-            return Err("the tool's description is empty");
+    }
+    if tool.description.len() > RV_MAX_TOOL_TEXT {
+        return Err("the tool's description is longer than 65536 bytes");
+    }
+    if tool.description.is_empty() {
+        return Err("the tool's description is empty");
+    }
+    if !tool.input_schema.is_object() {
+        return Err("the tool's input schema is not a JSON object");
+    }
+    if let Some(schema) = &tool.output_schema {
+        if !schema.is_object() {
+            return Err("the tool's output schema is not a JSON object");
         }
-        // SAFETY: as above.
-        let parameters = unsafe { PARAMETERS.read(info.parameters) }?;
-        if !json::is_object(&parameters) {
-            return Err("the tool's parameter schema is not the JSON text of an object");
-        }
-        session.tools.push(ToolInfo {
-            name,
-            wire_name: (!wire_name.is_empty()).then_some(wire_name),
-            description,
-            parameters,
-            changes_files: info.flags & RV_TOOL_CHANGES_FILES != 0,
-        });
-        Ok(RV_OK)
-    })
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -101,6 +114,7 @@ mod tests {
     //! one of them at a time.
 
     use runvil_plugin_sys::RV_ERR_UNSUPPORTED;
+    use serde_json::json;
 
     use crate::ToolInfo;
     use crate::testing::Failure;
@@ -113,10 +127,10 @@ mod tests {
         assert_eq!(
             pack.tools(),
             [
-                ToolInfo::new("tool", "A fixture tool.", "{}").wire_name("Tool"),
-                ToolInfo::new("other", "Another fixture tool.", "{}").changes_files(),
-                ToolInfo::new("asks", "A fixture tool that reads a file.", "{}"),
-                ToolInfo::new("parks", "A fixture tool that wakes nothing.", "{}"),
+                ToolInfo::new("tool", "A fixture tool.", json!({})).with_wire_name("Tool"),
+                ToolInfo::new("other", "Another fixture tool.", json!({})).with_changes_files(true),
+                ToolInfo::new("asks", "A fixture tool that reads a file.", json!({})),
+                ToolInfo::new("parks", "A fixture tool that wakes nothing.", json!({})),
             ]
         );
         assert_eq!(DELETES.get(), 0);
@@ -132,6 +146,18 @@ mod tests {
                 "a Pack function was handed a ctx other than the open RV_PACK_NEW call's",
             ),
             (
+                Breach::ToolReserved,
+                "the info's reserved field is not zero",
+            ),
+            (
+                Breach::ToolBadJson,
+                "the tool's info is not valid ToolInfo JSON",
+            ),
+            (
+                Breach::ToolNameTooLong,
+                "the tool's name is longer than 64 bytes",
+            ),
+            (
                 Breach::ToolName,
                 "the tool's name is not one name segment, such as `fetch`",
             ),
@@ -144,17 +170,25 @@ mod tests {
                 "the tool's wire name must start with an ASCII letter and hold only ASCII letters, digits, `_`, and `-`",
             ),
             (
+                Breach::WireNameEmpty,
+                "the tool's wire name must start with an ASCII letter and hold only ASCII letters, digits, `_`, and `-`",
+            ),
+            (
                 Breach::WireNameLeadingDigit,
                 "the tool's wire name must start with an ASCII letter and hold only ASCII letters, digits, `_`, and `-`",
             ),
+            (
+                Breach::WireNameTooLong,
+                "the tool's wire name is longer than 64 bytes",
+            ),
             (Breach::NoDescription, "the tool's description is empty"),
             (
-                Breach::Parameters,
-                "the tool's parameter schema is not the JSON text of an object",
+                Breach::InputSchema,
+                "the tool's input schema is not a JSON object",
             ),
             (
-                Breach::ToolFlags,
-                "the tool's flags set a bit that is not one of the RV_TOOL constants",
+                Breach::OutputSchema,
+                "the tool's output schema is not a JSON object",
             ),
             (
                 Breach::LoadFunctionInPackNew,

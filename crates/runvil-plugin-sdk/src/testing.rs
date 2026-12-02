@@ -41,11 +41,11 @@
 //! `RV_PACK_RENDER` with the tools a section offered and returns the tools
 //! the model is shown. It checks each tool as `RV_PACK_NEW` checks one, and
 //! then the render as a whole: a catalog tool keeps its offered
-//! parameters, compared as text, which is stricter than the Harness; a
-//! tool of the instance that the section did not offer is not listed; and
-//! no two tools show one wire name. A broken rule is a
-//! [`Failure::Rejected`] that names the tool. A model-facing tool that the
-//! render listed is called with [`PackRun::call`] under that name.
+//! `input_schema`, compared as JSON; a tool of the instance that the
+//! section did not offer is not listed; and no two tools show one wire
+//! name. A broken rule is a [`Failure::Rejected`] that names the tool. A
+//! model-facing tool that the render listed is called with [`PackRun::call`]
+//! under that name.
 //!
 //! Every call is lent a caller, a section, an entry, a model, and the
 //! Host's resources. By default a call is from [`Caller::Model`], in the

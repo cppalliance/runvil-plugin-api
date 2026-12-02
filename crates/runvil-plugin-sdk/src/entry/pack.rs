@@ -5,12 +5,11 @@
 use std::ffi::c_void;
 use std::mem::size_of;
 use std::panic::{self, AssertUnwindSafe};
-use std::ptr;
 use std::slice;
 
 use runvil_plugin_sys::{
-    RV_ERR_MISUSE, RV_ERR_UNSUPPORTED, RV_OK, RV_TOOL_CHANGES_FILES, RvCall, RvPackNewArgs,
-    RvPackRenderArgs, RvStatus, RvStr, RvToolInfo,
+    RV_ERR_MISUSE, RV_ERR_UNSUPPORTED, RV_OK, RvCall, RvPackNewArgs, RvPackRenderArgs, RvStatus,
+    RvToolInfo,
 };
 
 use super::{args, contain, panic_message, read_str, refuse, rv_str, size_field};
@@ -79,28 +78,24 @@ pub(super) unsafe fn new<P: Plugin>(call: *mut RvCall) -> RvStatus {
 /// The function a call's arguments carry for adding one tool.
 type AddTool = unsafe extern "C" fn(*mut c_void, *const RvToolInfo) -> RvStatus;
 
-/// Adds each of `tools` through `add_tool`, stopping at the first status
-/// that is not `RV_OK`.
+/// Serializes each of `tools` as JSON and passes it through `add_tool`,
+/// stopping at the first status that is not `RV_OK`.
 ///
 /// # Safety
 /// `add_tool` and `ctx` come from the arguments struct of the
 /// `RV_PACK_NEW` or `RV_PACK_RENDER` call open on this thread.
 unsafe fn add_tools(add_tool: AddTool, ctx: *mut c_void, tools: &[ToolInfo]) -> RvStatus {
     for tool in tools {
+        let Ok(json) = serde_json::to_string(tool) else {
+            return RV_ERR_MISUSE;
+        };
         let info = RvToolInfo {
             size: size_field::<RvToolInfo>(),
-            flags: if tool.changes_files {
-                RV_TOOL_CHANGES_FILES
-            } else {
-                0
-            },
-            name: rv_str(&tool.name),
-            wire_name: tool.wire_name.as_deref().map_or(EMPTY, rv_str),
-            description: rv_str(&tool.description),
-            parameters: rv_str(&tool.parameters),
+            reserved: 0,
+            json: rv_str(&json),
         };
         // SAFETY: the caller passes the open call's function and `ctx`, and
-        // `info` and its strings outlive the call.
+        // `info` and `json` outlive the call.
         let status = unsafe { add_tool(ctx, &raw const info) };
         if status != RV_OK {
             return status;
@@ -108,12 +103,6 @@ unsafe fn add_tools(add_tool: AddTool, ctx: *mut c_void, tools: &[ToolInfo]) -> 
     }
     RV_OK
 }
-
-/// The empty string, which lets the Host derive a tool's wire name.
-const EMPTY: RvStr = RvStr {
-    ptr: ptr::null(),
-    len: 0,
-};
 
 /// Answers `RV_PACK_RENDER`: copies what the Host lends, calls
 /// [`Pack::render`] with it, and adds each tool the Pack lists. A refusal,
@@ -192,30 +181,19 @@ unsafe fn copy_offered(args: &RvPackRenderArgs) -> Result<Vec<ToolInfo>, RvStatu
 /// A copy of one offered tool.
 ///
 /// # Safety
-/// Each string in `info` is valid for its length, for the call.
+/// `info.json` is valid for its length, for the call.
 unsafe fn copy_tool(info: &RvToolInfo) -> Result<ToolInfo, RvStatus> {
     if (info.size as usize) < size_of::<RvToolInfo>() {
         return Err(RV_ERR_UNSUPPORTED);
     }
-    // SAFETY: the caller vouches for the strings.
-    let strings = unsafe {
-        (
-            read_str(info.name),
-            read_str(info.wire_name),
-            read_str(info.description),
-            read_str(info.parameters),
-        )
-    };
-    let (Some(name), Some(wire_name), Some(description), Some(parameters)) = strings else {
+    if info.reserved != 0 {
+        return Err(RV_ERR_MISUSE);
+    }
+    // SAFETY: the caller vouches for the JSON string.
+    let Some(json) = (unsafe { read_str(info.json) }) else {
         return Err(RV_ERR_MISUSE);
     };
-    Ok(ToolInfo {
-        name: name.to_owned(),
-        wire_name: (!wire_name.is_empty()).then(|| wire_name.to_owned()),
-        description: description.to_owned(),
-        parameters: parameters.to_owned(),
-        changes_files: info.flags & RV_TOOL_CHANGES_FILES != 0,
-    })
+    serde_json::from_str::<ToolInfo>(json).map_err(|_| RV_ERR_MISUSE)
 }
 
 /// Answers `RV_PACK_DELETE`: drops the instance `RV_PACK_NEW` set,
@@ -260,11 +238,11 @@ mod tests {
 
     use runvil_plugin_sys::{
         RV_ERR_MISUSE, RV_ERR_REFUSED, RV_ERR_UNSUPPORTED, RV_OK, RV_PACK_DELETE, RV_PACK_NEW,
-        RV_PACK_RENDER, RV_TOOL_CHANGES_FILES, RvCall, RvPackRenderArgs, RvStatus, RvStr,
-        RvToolInfo,
+        RV_PACK_RENDER, RvCall, RvPackRenderArgs, RvStatus, RvStr, RvToolInfo,
     };
+    use serde_json::{Value, json};
 
-    use super::{EMPTY, PackRun};
+    use super::PackRun;
     use crate::entry::{entry, read_str, rv_str, size_field};
     use crate::testing::{self, Failure};
     use crate::{
@@ -279,7 +257,9 @@ mod tests {
     /// makes them.
     static BAD_TOOL_LIVE: AtomicIsize = AtomicIsize::new(0);
 
-    const SCHEMA: &str = r#"{"type":"object","properties":{}}"#;
+    fn schema() -> Value {
+        json!({"type": "object", "properties": {}})
+    }
 
     /// The call of a Pack whose tools are never called.
     fn uncalled<'a>() -> BoxFuture<'a, Result<ToolOutput, ToolError>> {
@@ -326,8 +306,8 @@ mod tests {
     impl Pack for Counted {
         fn tools(&self) -> Vec<ToolInfo> {
             vec![
-                ToolInfo::new("first", "The first tool.", SCHEMA).wire_name("First"),
-                ToolInfo::new("second", "The second tool.", SCHEMA).changes_files(),
+                ToolInfo::new("first", "The first tool.", schema()).with_wire_name("First"),
+                ToolInfo::new("second", "The second tool.", schema()).with_changes_files(true),
             ]
         }
 
@@ -346,7 +326,7 @@ mod tests {
 
     impl Pack for BadTool {
         fn tools(&self) -> Vec<ToolInfo> {
-            vec![ToolInfo::new("Not A Segment", "A tool.", SCHEMA)]
+            vec![ToolInfo::new("Not A Segment", "A tool.", schema())]
         }
 
         fn call<'a>(&'a self, _call: ToolCall<'a>) -> BoxFuture<'a, Result<ToolOutput, ToolError>> {
@@ -381,8 +361,8 @@ mod tests {
         assert_eq!(
             pack.tools(),
             [
-                ToolInfo::new("first", "The first tool.", SCHEMA).wire_name("First"),
-                ToolInfo::new("second", "The second tool.", SCHEMA).changes_files(),
+                ToolInfo::new("first", "The first tool.", schema()).with_wire_name("First"),
+                ToolInfo::new("second", "The second tool.", schema()).with_changes_files(true),
             ]
         );
         assert!(!pack.tools()[0].changes_files, "no flag unless it is set");
@@ -451,20 +431,17 @@ mod tests {
     /// one at `fail_at`.
     unsafe extern "C" fn record_tool(ctx: *mut c_void, info: *const RvToolInfo) -> RvStatus {
         // SAFETY: the test passes a `Recorder` as `ctx`, and the entry point
-        // passes a readable `RvToolInfo` with valid strings.
+        // passes a readable `RvToolInfo` with valid JSON text.
         let (recorder, info) = unsafe { (&mut *ctx.cast::<Recorder>(), &*info) };
-        // SAFETY: the entry point's strings are valid for the call.
-        let text = |s: RvStr| unsafe { read_str(s) }.unwrap().to_owned();
+        if info.reserved != 0 {
+            return RV_ERR_MISUSE;
+        }
+        // SAFETY: the entry point's JSON string is valid for the call.
+        let json = unsafe { read_str(info.json) }.unwrap();
         if recorder.fail_at == Some(recorder.added.len()) {
             return RV_ERR_MISUSE;
         }
-        recorder.added.push(ToolInfo {
-            name: text(info.name),
-            wire_name: Some(text(info.wire_name)).filter(|name| !name.is_empty()),
-            description: text(info.description),
-            parameters: text(info.parameters),
-            changes_files: info.flags & RV_TOOL_CHANGES_FILES != 0,
-        });
+        recorder.added.push(serde_json::from_str(json).unwrap());
         RV_OK
     }
 
@@ -522,12 +499,12 @@ mod tests {
                     let mut shown: Vec<ToolInfo> = offered
                         .into_iter()
                         .filter(|tool| tool.name != "second")
-                        .map(|tool| tool.wire_name("Look"))
+                        .map(|tool| tool.with_wire_name("Look"))
                         .collect();
                     shown.push(ToolInfo::new(
                         "lite",
                         format!("seen by {} in {}", cx.model, cx.entry),
-                        SCHEMA,
+                        schema(),
                     ));
                     Ok(shown)
                 }
@@ -544,8 +521,8 @@ mod tests {
     /// The two tools a section offered, in the Host's own form.
     fn offered() -> Vec<ToolInfo> {
         vec![
-            ToolInfo::new("first", "The first tool.", SCHEMA).wire_name("First"),
-            ToolInfo::new("second", "The second tool.", SCHEMA).changes_files(),
+            ToolInfo::new("first", "The first tool.", schema()).with_wire_name("First"),
+            ToolInfo::new("second", "The second tool.", schema()).with_changes_files(true),
         ]
     }
 
@@ -558,19 +535,16 @@ mod tests {
         edit: impl FnOnce(&mut RvPackRenderArgs, &mut [RvToolInfo]),
     ) -> (RvStatus, Recorder) {
         let tools = offered();
-        let mut values: Vec<RvToolInfo> = tools
+        let jsons: Vec<String> = tools
             .iter()
-            .map(|tool| RvToolInfo {
+            .map(|tool| serde_json::to_string(tool).unwrap())
+            .collect();
+        let mut values: Vec<RvToolInfo> = jsons
+            .iter()
+            .map(|json| RvToolInfo {
                 size: size_field::<RvToolInfo>(),
-                flags: if tool.changes_files {
-                    RV_TOOL_CHANGES_FILES
-                } else {
-                    0
-                },
-                name: rv_str(&tool.name),
-                wire_name: tool.wire_name.as_deref().map_or(EMPTY, rv_str),
-                description: rv_str(&tool.description),
-                parameters: rv_str(&tool.parameters),
+                reserved: 0,
+                json: rv_str(json),
             })
             .collect();
         let mut recorder = Recorder {
@@ -625,8 +599,8 @@ mod tests {
         assert_eq!(
             recorder.added,
             [
-                ToolInfo::new("first", "The first tool.", SCHEMA).wire_name("Look"),
-                ToolInfo::new("lite", format!("seen by {MODEL} in {ENTRY}"), SCHEMA),
+                ToolInfo::new("first", "The first tool.", schema()).with_wire_name("Look"),
+                ToolInfo::new("lite", format!("seen by {MODEL} in {ENTRY}"), schema()),
             ]
         );
     }
@@ -678,7 +652,7 @@ mod tests {
 
     #[test]
     fn a_render_the_host_breaks_is_a_misuse_or_unsupported() {
-        let cases: [(&str, Edit, RvStatus); 7] = [
+        let cases: [(&str, Edit, RvStatus); 9] = [
             (
                 "offered tools with a NULL pointer",
                 |args, _| args.offered = ptr::null(),
@@ -720,13 +694,23 @@ mod tests {
                 RV_ERR_UNSUPPORTED,
             ),
             (
-                "an offered tool whose name has a NULL pointer",
+                "an offered tool with a nonzero reserved field",
+                |_, tools| tools[0].reserved = 1,
+                RV_ERR_MISUSE,
+            ),
+            (
+                "an offered tool whose json has a NULL pointer",
                 |_, tools| {
-                    tools[0].name = RvStr {
+                    tools[0].json = RvStr {
                         ptr: ptr::null(),
                         len: 5,
                     };
                 },
+                RV_ERR_MISUSE,
+            ),
+            (
+                "an offered tool whose json is invalid JSON",
+                |_, tools| tools[0].json = rv_str("{not json"),
                 RV_ERR_MISUSE,
             ),
         ];

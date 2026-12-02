@@ -83,7 +83,7 @@
  *
  * - A tool a Pack lists in `RV_PACK_NEW` is a catalog tool: the Host's
  *   scripts call it by its id, a prompt offers it by that id, and its
- *   parameters are the same for the whole run. A tool that only a render
+ *   input schema is the same for the whole run. A tool that only a render
  *   lists is a model-facing tool: only a model calls it, and no script
  *   can name it.
  * - When a section entry's first model round is about to advertise its
@@ -103,26 +103,27 @@
  *   Plugin ignores a key it does not know.
  * - `offered` points at `offered_len` `RvToolInfo` values, one for each
  *   tool the section offered from this Pack in this set, in the order
- *   they were offered. Each `name` is the tool's name within its Pack.
- *   `wire_name` is empty when the Host derives the name. `description`
- *   and `parameters` are the catalog's, and `parameters` is the Host's
- *   own text of the schema, so its spacing and key order can differ from
- *   the text the Plugin gave `RV_PACK_NEW`. `flags` are the catalog's.
+ *   they were offered. Each `json` holds the JSON text of that tool's
+ *   `ToolInfo` object, with `name` set to the tool's name within its
+ *   Pack, `description` and `input_schema` set to the catalog's, and
+ *   optional fields and execution flags included when set. Because the
+ *   Host writes its own JSON text, spacing and key order can differ from
+ *   the text the Plugin gave `RV_PACK_NEW`.
  * - The Plugin answers by calling `add_tool` once for each tool the model
  *   is shown, in the order it is shown, and returning `RV_OK`. A tool
  *   the Plugin leaves out is one the model is not shown. Each tool it
  *   adds is checked as `RV_PACK_NEW` checks a tool.
  * - A tool added under the `name` of an offered tool is that catalog
- *   tool. It may change its `wire_name` and `description`, and its
- *   `parameters` must be those the Host lent, so a catalog tool's name
- *   always means one parameter schema. A tool added under any other name
- *   is a model-facing tool, with the `flags` the Plugin gives it, such
- *   as `RV_TOOL_CHANGES_FILES`. A model-facing tool is the way to show
- *   a model other parameters than the catalog's: the Plugin lists it
- *   under a name of its own and answers its calls by that name. A name
- *   that is a catalog tool of the run which the section did not offer in
- *   this set is not free for a model-facing tool: the Host fails the
- *   round that asked for the render.
+ *   tool. It may change its `wire_name`, `description`, and other
+ *   metadata, and its `input_schema` must equal the JSON object the Host
+ *   lent, so a catalog tool's name always means one input schema. A tool
+ *   added under any other name is a model-facing tool, with the flags the
+ *   Plugin gives it, such as `changes_files`. A model-facing tool is the
+ *   way to show a model another input schema than the catalog's: the
+ *   Plugin lists it under a name of its own and answers its calls by that
+ *   name. A name that is a catalog tool of the run which the section did
+ *   not offer in this set is not free for a model-facing tool: the Host
+ *   fails the round that asked for the render.
  * - A Plugin that does not render answers `RV_ERR_UNSUPPORTED`, and the
  *   Host shows the model the offered tools as they are. A Plugin that
  *   cannot render declines with `refuse`, which returns
@@ -188,13 +189,13 @@
  *   an object with one key for each resource the Host provides, such as
  *   `runvil/web-search`, and `{}` when it provides none. What a resource
  *   holds is between the Host and the Plugins that read it.
- * - A tool whose calls change files sets `RV_TOOL_CHANGES_FILES` in the
- *   `flags` of its `RvToolInfo`. Of the calls that one reply of a model
+ * - A tool whose calls change files sets `"changes_files": true` in the
+ *   `json` of its `RvToolInfo`. Of the calls that one reply of a model
  *   asks for, the Host runs a call of such a tool by itself: the call
  *   starts when every call the reply lists before it has ended, and the
  *   calls the reply lists after it start when it has ended. So two
  *   changes of one reply happen in the order the reply lists them. The
- *   calls of tools without the flag may run at the same time.
+ *   calls of tools without `changes_files` may run at the same time.
  *
  * # Files
  *
@@ -347,9 +348,9 @@
  *   that has a `size` field, which shows whether the field is there, such
  *   as a function at the end of a verb's arguments struct; a verb with an
  *   arguments struct of its own; or a number for a result kind, a file
- *   type, a file error kind, or a tool flag. A struct with no `size`
- *   field never changes. A Plugin built for 1.n loads in a Host that
- *   reports major version 1 and a minor version of at least n.
+ *   type, or a file error kind. A struct with no `size` field never
+ *   changes. A Plugin built for 1.n loads in a Host that reports major
+ *   version 1 and a minor version of at least n.
  */
 
 #ifndef RUNVIL_PLUGIN_H
@@ -385,7 +386,7 @@ typedef struct RvCall RvCall;
 /**
  * The contract's minor version, which `RvHost` reports.
  */
-#define RV_API_MINOR 8
+#define RV_API_MINOR 9
 
 /**
  * The most bytes in a name segment, a version, or a wire name.
@@ -403,9 +404,14 @@ typedef struct RvCall RvCall;
 #define RV_MAX_PATH 4096
 
 /**
- * The most bytes in a tool's description, and in its parameters.
+ * The most bytes in a tool's description.
  */
 #define RV_MAX_TOOL_TEXT 65536
+
+/**
+ * The most bytes in the JSON text of an `RvToolInfo`.
+ */
+#define RV_MAX_TOOL_JSON 262144
 
 /**
  * The most bytes in the text of a tool call's result.
@@ -447,13 +453,6 @@ typedef uint32_t RvFileType;
  * integer, as `RvVerb` is.
  */
 typedef uint32_t RvFileErrorKind;
-
-/**
- * What a tool does beyond answering its calls, in the `flags` of an
- * `RvToolInfo`: one bit for each `RV_TOOL_` constant. A fixed-width
- * integer, as `RvVerb` is.
- */
-typedef uint32_t RvToolFlags;
 
 /**
  * Who asked for a tool call, in an `RvToolCallArgs`. A fixed-width
@@ -640,7 +639,8 @@ struct RvPackInfo {
 };
 
 /**
- * What a Pack instance tells `add_tool` about one of its tools.
+ * What a Pack instance tells `add_tool` about one of its tools, and what
+ * `offered` lends `RV_PACK_RENDER`.
  */
 struct RvToolInfo {
   /**
@@ -648,31 +648,14 @@ struct RvToolInfo {
    */
   uint32_t size;
   /**
-   * Zero, or `RV_TOOL_CHANGES_FILES`. A set bit that is no `RV_TOOL_`
-   * constant is a misuse.
+   * Must be zero.
    */
-  RvToolFlags flags;
+  uint32_t reserved;
   /**
-   * The tool's name within its Pack: one name segment, such as `fetch`.
+   * The JSON text of the tool's `ToolInfo` object, at most
+   * `RV_MAX_TOOL_JSON` bytes.
    */
-  struct RvStr name;
-  /**
-   * The name a model calls the tool by: 1 to `RV_MAX_NAME` bytes
-   * starting with an ASCII letter, followed by ASCII letters, digits, `_`,
-   * and `-`. Empty lets the Host derive it from the tool's id, as
-   * `url_fetch` from `url/fetch`.
-   */
-  struct RvStr wire_name;
-  /**
-   * What the tool does, for a model to read: non-empty, at most
-   * `RV_MAX_TOOL_TEXT` bytes.
-   */
-  struct RvStr description;
-  /**
-   * The tool's parameters: the JSON text of a JSON Schema whose value is
-   * an object, at most `RV_MAX_TOOL_TEXT` bytes.
-   */
-  struct RvStr parameters;
+  struct RvStr json;
 };
 
 /**
@@ -1214,11 +1197,6 @@ struct RvCall {
  * needs an empty one.
  */
 #define RV_FILE_ERROR_NOT_EMPTY 8
-
-/**
- * A call of the tool changes files of its run. Bit 0.
- */
-#define RV_TOOL_CHANGES_FILES 1
 
 /**
  * A model round asked for the call.

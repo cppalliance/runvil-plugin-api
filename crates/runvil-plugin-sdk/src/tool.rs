@@ -1,6 +1,6 @@
-//! A tool as data, [`ToolInfo`]; what one call of it is lent,
-//! [`ToolCall`] and [`Caller`]; how the call ends, [`ToolOutput`] or
-//! [`ToolError`]; and [`next_step`], which splits a long call into steps.
+//! What one tool call is lent, [`ToolCall`] and [`Caller`]; how the call
+//! ends, [`ToolOutput`] or [`ToolError`]; and [`next_step`], which splits
+//! a long call into steps.
 
 use std::fmt;
 use std::future::Future;
@@ -9,70 +9,6 @@ use std::task::{Context, Poll};
 
 use crate::file::{Answer, Request, Requests};
 use crate::{DirEntry, FileFuture, Stat};
-
-/// A tool described as data, which a [`Pack`](crate::Pack) lists in
-/// [`Pack::tools`](crate::Pack::tools).
-#[derive(Clone, Debug, PartialEq, Eq)]
-#[non_exhaustive]
-pub struct ToolInfo {
-    /// The tool's name within its Pack: 1 to 64 bytes of lowercase ASCII
-    /// letters, digits, `-`, `_`, and `.`, such as `fetch`. The Host puts
-    /// the Pack id before it to form the tool's id, as in `url/fetch`.
-    pub name: String,
-    /// The name a model calls the tool by: 1 to 64 bytes starting with an
-    /// ASCII letter, followed by ASCII letters, digits, `_`, and `-`. `None`
-    /// lets the Host derive it from the tool's id, as `url_fetch` from
-    /// `url/fetch`.
-    pub wire_name: Option<String>,
-    /// What the tool does, for a model to read: non-empty, at most 65536
-    /// bytes.
-    pub description: String,
-    /// The tool's parameters: the JSON text of a JSON Schema whose value
-    /// is an object, at most 65536 bytes.
-    pub parameters: String,
-    /// Whether a call of the tool changes files of its run. Of the calls
-    /// that one reply of a model asks for, the Host runs a call of such a
-    /// tool by itself, after the calls the reply lists before it, so two
-    /// changes of one reply happen in the order the reply lists them.
-    pub changes_files: bool,
-}
-
-impl ToolInfo {
-    /// A tool named `name`, with the description a model reads and the
-    /// JSON text of its parameter schema, under the wire name the Host
-    /// derives. It says that its calls change no file.
-    #[must_use]
-    pub fn new(
-        name: impl Into<String>,
-        description: impl Into<String>,
-        parameters: impl Into<String>,
-    ) -> ToolInfo {
-        ToolInfo {
-            name: name.into(),
-            wire_name: None,
-            description: description.into(),
-            parameters: parameters.into(),
-            changes_files: false,
-        }
-    }
-
-    /// Sets the name a model calls the tool by.
-    #[must_use]
-    pub fn wire_name(mut self, wire_name: impl Into<String>) -> ToolInfo {
-        self.wire_name = Some(wire_name.into());
-        self
-    }
-
-    /// Says that a call of the tool changes files of its run. A tool
-    /// that awaits [`ToolCall::write`], [`ToolCall::append`],
-    /// [`ToolCall::mkdir`], [`ToolCall::remove`], [`ToolCall::rename`], or
-    /// [`ToolCall::copy`] says so.
-    #[must_use]
-    pub fn changes_files(mut self) -> ToolInfo {
-        self.changes_files = true;
-        self
-    }
-}
 
 /// Who asked for a [`ToolCall`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -104,7 +40,8 @@ pub enum Caller {
 /// [`mkdir`](ToolCall::mkdir), [`remove`](ToolCall::remove),
 /// [`rename`](ToolCall::rename), and [`copy`](ToolCall::copy) change the
 /// run's files. A tool that awaits one of them says so in its
-/// [`ToolInfo`], with [`ToolInfo::changes_files`].
+/// [`ToolInfo`](crate::ToolInfo), with
+/// [`ToolInfo::with_changes_files`](crate::ToolInfo::with_changes_files).
 ///
 /// A path names a file of the run, with `/` between its segments, is at
 /// most 4096 bytes long, and is taken from the run's root whether or not
@@ -120,8 +57,8 @@ impl<'a> ToolCall<'a> {
         ToolCall { state }
     }
 
-    /// The name of the called tool, as [`ToolInfo::name`] gave it. A Pack
-    /// with several tools matches on it to pick one.
+    /// The name of the called tool, as [`ToolInfo::name`](crate::ToolInfo::name)
+    /// gave it. A Pack with several tools matches on it to pick one.
     #[must_use]
     pub fn tool(&self) -> &'a str {
         &self.state.tool
@@ -517,9 +454,7 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::task::{Context, Poll, Wake, Waker};
 
-    use super::{
-        CallState, Caller, ToolCall, ToolError, ToolErrorKind, ToolInfo, ToolOutput, next_step,
-    };
+    use super::{CallState, Caller, ToolCall, ToolError, ToolErrorKind, ToolOutput, next_step};
     use crate::file::Request;
     use crate::{FileError, FileErrorKind};
 
@@ -534,23 +469,6 @@ mod tests {
         fn wake(self: Arc<Self>) {
             self.0.fetch_add(1, Ordering::SeqCst);
         }
-    }
-
-    #[test]
-    fn a_tool_info_keeps_what_it_was_built_from_and_has_no_wire_name_until_one_is_set() {
-        let info = ToolInfo::new("fetch", "Fetches a page.", r#"{"type":"object"}"#);
-        assert_eq!(info.name, "fetch");
-        assert_eq!(info.description, "Fetches a page.");
-        assert_eq!(info.parameters, r#"{"type":"object"}"#);
-        assert_eq!(info.wire_name, None);
-        assert_eq!(info.wire_name("Fetch").wire_name.as_deref(), Some("Fetch"));
-    }
-
-    #[test]
-    fn a_tool_info_says_its_calls_change_files_only_once_it_is_told_so() {
-        let info = ToolInfo::new("save", "Saves a page.", r#"{"type":"object"}"#);
-        assert!(!info.changes_files);
-        assert!(info.changes_files().changes_files);
     }
 
     #[test]
