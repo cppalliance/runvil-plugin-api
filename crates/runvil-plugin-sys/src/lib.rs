@@ -134,8 +134,19 @@
 //! - A tool call is a series of steps. The Host starts the call by sending
 //!   [`RV_TOOL_CALL`] with `call->tool_call` NULL, and that step may set
 //!   `call->tool_call` to state of its own. Each later step is an
-//!   [`RV_TOOL_CALL`] with the same `tool`, `arguments`, `resources`, and
-//!   `waker`, and with the `call->tool_call` the last step left.
+//!   [`RV_TOOL_CALL`] with the same `caller`, `tool`, `arguments`,
+//!   `resources`, `waker`, `section`, `entry`, and `model`, and with the
+//!   `call->tool_call` the last step left.
+//! - Every step is told who asked for the call and where, in its
+//!   [`RvToolCallArgs`]: `caller` is [`RV_CALLER_MODEL`] when a model
+//!   round asked for the call and [`RV_CALLER_SCRIPT`] when a section's
+//!   Lua script called the tool; `section` is the name of that section;
+//!   `entry` is the section entry, the value its Lua reads as `sys.id`, or
+//!   empty when none is named; and `model` is the JSON text of an object
+//!   that describes the model of the round that asked for the call, with
+//!   the keys that `model` in [`RvPackRenderArgs`] holds, or empty when
+//!   `caller` is [`RV_CALLER_SCRIPT`]. Like `tool` and `arguments`, each
+//!   string is valid for the step.
 //! - A step ends the call by calling `finish` once and returning
 //!   [`RV_OK`]. Any return other than [`RV_PENDING`] ends the call, and a
 //!   call that ends without a result fails.
@@ -465,10 +476,18 @@ pub type RvToolFlags = u32;
 /// A call of the tool changes files of its run. Bit 0.
 pub const RV_TOOL_CHANGES_FILES: RvToolFlags = 1;
 
+/// Who asked for a tool call, in an [`RvToolCallArgs`]. A fixed-width
+/// integer, as [`RvVerb`] is.
+pub type RvCaller = u32;
+/// A model round asked for the call.
+pub const RV_CALLER_MODEL: RvCaller = 0;
+/// A section's Lua script called the tool, with `tools.call`.
+pub const RV_CALLER_SCRIPT: RvCaller = 1;
+
 /// The contract's major version, which [`RvHost`] reports.
 pub const RV_API_MAJOR: u32 = 0;
 /// The contract's minor version, which [`RvHost`] reports.
-pub const RV_API_MINOR: u32 = 7;
+pub const RV_API_MINOR: u32 = 8;
 
 /// The most bytes in a name segment, a version, or a wire name.
 pub const RV_MAX_NAME: usize = 64;
@@ -757,18 +776,21 @@ pub struct RvWaker {
     pub wake: unsafe extern "C" fn(ctx: *mut c_void),
 }
 
-/// The arguments of [`RV_TOOL_CALL`]: the tool, its arguments, the
-/// function that ends the call, the file functions, the answer to the
-/// file request of the call's last step, the Host's resources, and the
-/// call's waker. Every step of one call gets the same `tool`,
-/// `arguments`, `resources`, and `waker`.
+/// The arguments of [`RV_TOOL_CALL`]: who asked for the call and where,
+/// the tool, its arguments, the function that ends the call, the file
+/// functions, the answer to the file request of the call's last step, the
+/// Host's resources, the call's waker, and the model of the round that
+/// asked for the call. Every step of one call gets the same `caller`,
+/// `tool`, `arguments`, `resources`, `waker`, `section`, `entry`, and
+/// `model`.
 #[repr(C)]
 #[derive(Debug)]
 pub struct RvToolCallArgs {
     /// The size of this struct in bytes: `sizeof(RvToolCallArgs)`.
     pub size: u32,
-    /// Zero.
-    pub reserved: u32,
+    /// Who asked for the call: [`RV_CALLER_MODEL`] or
+    /// [`RV_CALLER_SCRIPT`].
+    pub caller: RvCaller,
     /// The Host's context for this step, passed back as the first argument
     /// of each function below. The Plugin never reads through it.
     pub ctx: *mut c_void,
@@ -833,6 +855,17 @@ pub struct RvToolCallArgs {
     /// The waker of this call. Every step of one call gets the same one.
     /// Its `wake` takes the waker's own `ctx`, not the `ctx` of the step.
     pub waker: RvWaker,
+    /// The name of the section whose Lua was running when the call was
+    /// made. Like `tool` and `arguments`, it is valid for the step.
+    pub section: RvStr,
+    /// The section entry that made the call, the value a prompt's Lua
+    /// reads as `sys.id`, or empty when none is named. Valid for the step.
+    pub entry: RvStr,
+    /// The JSON text of an object that describes the model of the round
+    /// that asked for the call, with the keys that `model` in
+    /// [`RvPackRenderArgs`] holds, or empty when `caller` is
+    /// [`RV_CALLER_SCRIPT`]. Valid for the step.
+    pub model: RvStr,
 }
 
 /// One call into a Plugin's entry point.
@@ -880,16 +913,16 @@ mod tests {
     use core::mem::{offset_of, size_of};
 
     use super::{
-        RV_API_MAJOR, RV_API_MINOR, RV_ERR_FILE, RV_ERR_MISUSE, RV_ERR_REFUSED, RV_ERR_UNSUPPORTED,
-        RV_FILE_ERROR_ALREADY_EXISTS, RV_FILE_ERROR_CONFLICT, RV_FILE_ERROR_DENIED,
-        RV_FILE_ERROR_IO, RV_FILE_ERROR_IS_A_DIRECTORY, RV_FILE_ERROR_NOT_A_DIRECTORY,
-        RV_FILE_ERROR_NOT_EMPTY, RV_FILE_ERROR_NOT_FOUND, RV_FILE_ERROR_OTHER,
-        RV_FILE_TYPE_DIRECTORY, RV_FILE_TYPE_FILE, RV_FILE_TYPE_OTHER, RV_FILE_TYPE_SYMLINK,
-        RV_MAX_LINE, RV_MAX_NAME, RV_MAX_PATH, RV_MAX_RESULT, RV_MAX_TOOL_TEXT, RV_MAX_WRITE,
-        RV_OK, RV_PACK_DELETE, RV_PACK_NEW, RV_PACK_RENDER, RV_PENDING, RV_PLUGIN_LOAD,
-        RV_PLUGIN_UNLOAD, RV_RESULT_BACKEND, RV_RESULT_INVALID_ARGUMENTS, RV_RESULT_OTHER,
-        RV_RESULT_TRANSPORT, RV_RESULT_TRUSTED, RV_RESULT_UNTRUSTED, RV_TOOL_CALL, RV_TOOL_CANCEL,
-        RV_TOOL_CHANGES_FILES,
+        RV_API_MAJOR, RV_API_MINOR, RV_CALLER_MODEL, RV_CALLER_SCRIPT, RV_ERR_FILE, RV_ERR_MISUSE,
+        RV_ERR_REFUSED, RV_ERR_UNSUPPORTED, RV_FILE_ERROR_ALREADY_EXISTS, RV_FILE_ERROR_CONFLICT,
+        RV_FILE_ERROR_DENIED, RV_FILE_ERROR_IO, RV_FILE_ERROR_IS_A_DIRECTORY,
+        RV_FILE_ERROR_NOT_A_DIRECTORY, RV_FILE_ERROR_NOT_EMPTY, RV_FILE_ERROR_NOT_FOUND,
+        RV_FILE_ERROR_OTHER, RV_FILE_TYPE_DIRECTORY, RV_FILE_TYPE_FILE, RV_FILE_TYPE_OTHER,
+        RV_FILE_TYPE_SYMLINK, RV_MAX_LINE, RV_MAX_NAME, RV_MAX_PATH, RV_MAX_RESULT,
+        RV_MAX_TOOL_TEXT, RV_MAX_WRITE, RV_OK, RV_PACK_DELETE, RV_PACK_NEW, RV_PACK_RENDER,
+        RV_PENDING, RV_PLUGIN_LOAD, RV_PLUGIN_UNLOAD, RV_RESULT_BACKEND,
+        RV_RESULT_INVALID_ARGUMENTS, RV_RESULT_OTHER, RV_RESULT_TRANSPORT, RV_RESULT_TRUSTED,
+        RV_RESULT_UNTRUSTED, RV_TOOL_CALL, RV_TOOL_CANCEL, RV_TOOL_CHANGES_FILES,
     };
     #[cfg(target_pointer_width = "64")]
     use super::{
@@ -1045,9 +1078,9 @@ mod tests {
     #[test]
     #[cfg(target_pointer_width = "64")]
     fn the_tool_call_arguments_keep_their_layout() {
-        assert_eq!(size_of::<RvToolCallArgs>(), 168);
+        assert_eq!(size_of::<RvToolCallArgs>(), 216);
         assert_eq!(offset_of!(RvToolCallArgs, size), 0);
-        assert_eq!(offset_of!(RvToolCallArgs, reserved), 4);
+        assert_eq!(offset_of!(RvToolCallArgs, caller), 4);
         assert_eq!(offset_of!(RvToolCallArgs, ctx), 8);
         assert_eq!(offset_of!(RvToolCallArgs, tool), 16);
         assert_eq!(offset_of!(RvToolCallArgs, arguments), 32);
@@ -1064,6 +1097,9 @@ mod tests {
         assert_eq!(offset_of!(RvToolCallArgs, file_copy), 128);
         assert_eq!(offset_of!(RvToolCallArgs, resources), 136);
         assert_eq!(offset_of!(RvToolCallArgs, waker), 152);
+        assert_eq!(offset_of!(RvToolCallArgs, section), 168);
+        assert_eq!(offset_of!(RvToolCallArgs, entry), 184);
+        assert_eq!(offset_of!(RvToolCallArgs, model), 200);
     }
 
     #[test]
@@ -1102,6 +1138,12 @@ mod tests {
     #[test]
     fn the_tool_flags_keep_their_bits() {
         assert_eq!(RV_TOOL_CHANGES_FILES, 1);
+    }
+
+    #[test]
+    fn the_callers_keep_their_numbers() {
+        assert_eq!(RV_CALLER_MODEL, 0);
+        assert_eq!(RV_CALLER_SCRIPT, 1);
     }
 
     #[test]

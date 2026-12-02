@@ -81,9 +81,9 @@ use std::time::Duration;
 use std::{mem, ptr};
 
 use runvil_plugin_sys::{
-    PluginEntry, RV_API_MAJOR, RV_API_MINOR, RV_OK, RV_PACK_DELETE, RV_PACK_NEW, RV_PENDING,
-    RV_PLUGIN_LOAD, RV_PLUGIN_UNLOAD, RV_TOOL_CALL, RV_TOOL_CANCEL, RvCall, RvHost, RvLoadArgs,
-    RvPackNewArgs, RvStatus, RvToolCallArgs,
+    PluginEntry, RV_API_MAJOR, RV_API_MINOR, RV_CALLER_MODEL, RV_OK, RV_PACK_DELETE, RV_PACK_NEW,
+    RV_PENDING, RV_PLUGIN_LOAD, RV_PLUGIN_UNLOAD, RV_TOOL_CALL, RV_TOOL_CANCEL, RvCall, RvHost,
+    RvLoadArgs, RvPackNewArgs, RvStatus, RvToolCallArgs,
 };
 
 use self::session::{Described, Session, Verb};
@@ -476,7 +476,7 @@ impl Call<'_> {
         let (status, mut session) = session::open(Verb::ToolCall, |ctx| {
             let args = RvToolCallArgs {
                 size: size_field::<RvToolCallArgs>(),
-                reserved: 0,
+                caller: RV_CALLER_MODEL,
                 ctx,
                 tool: rv_str(&self.tool),
                 arguments: rv_str(&self.arguments),
@@ -493,6 +493,9 @@ impl Call<'_> {
                 file_copy: file::file_copy,
                 resources: rv_str(self.pack.resources.text()),
                 waker: WakerCell::waker(&self.waker),
+                section: rv_str("Test"),
+                entry: rv_str("0.0"),
+                model: rv_str(""),
             };
             call.args = (&raw const args).cast();
             // SAFETY: `load_entry`'s caller guaranteed `entry` follows the

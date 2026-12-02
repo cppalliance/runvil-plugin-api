@@ -201,9 +201,9 @@ mod tests {
     use std::task::{Context, Poll, Waker};
 
     use runvil_plugin_sys::{
-        RV_ERR_FILE, RV_ERR_MISUSE, RV_FILE_ERROR_DENIED, RV_FILE_TYPE_FILE, RV_OK, RV_PENDING,
-        RV_TOOL_CALL, RvBytes, RvCall, RvDirEntries, RvFileAnswer, RvFileError, RvStat, RvStatus,
-        RvStr, RvToolCallArgs, RvToolResult, RvWaker,
+        RV_CALLER_MODEL, RV_ERR_FILE, RV_ERR_MISUSE, RV_FILE_ERROR_DENIED, RV_FILE_TYPE_FILE,
+        RV_OK, RV_PENDING, RV_TOOL_CALL, RvBytes, RvCall, RvDirEntries, RvFileAnswer, RvFileError,
+        RvStat, RvStatus, RvStr, RvToolCallArgs, RvToolResult, RvWaker,
     };
 
     use super::{receive, send, text};
@@ -722,7 +722,7 @@ mod tests {
     ) -> RvToolCallArgs {
         RvToolCallArgs {
             size: size_field::<RvToolCallArgs>(),
-            reserved: 0,
+            caller: RV_CALLER_MODEL,
             ctx: ptr::null_mut(),
             tool: rv_str("tool"),
             arguments: rv_str("{}"),
@@ -742,6 +742,9 @@ mod tests {
                 ctx: ptr::null_mut(),
                 wake: unused_wake,
             },
+            section: rv_str("Test"),
+            entry: rv_str("0.0"),
+            model: rv_str(""),
         }
     }
 

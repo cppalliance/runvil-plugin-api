@@ -21,19 +21,20 @@ mod tests {
     use std::{ptr, slice};
 
     use runvil_plugin_sys::{
-        RV_API_MAJOR, RV_API_MINOR, RV_ERR_FILE, RV_ERR_MISUSE, RV_ERR_REFUSED, RV_ERR_UNSUPPORTED,
-        RV_FILE_ERROR_ALREADY_EXISTS, RV_FILE_ERROR_CONFLICT, RV_FILE_ERROR_DENIED,
-        RV_FILE_ERROR_IO, RV_FILE_ERROR_IS_A_DIRECTORY, RV_FILE_ERROR_NOT_A_DIRECTORY,
-        RV_FILE_ERROR_NOT_EMPTY, RV_FILE_ERROR_NOT_FOUND, RV_FILE_ERROR_OTHER,
-        RV_FILE_TYPE_DIRECTORY, RV_FILE_TYPE_FILE, RV_FILE_TYPE_OTHER, RV_FILE_TYPE_SYMLINK,
-        RV_MAX_LINE, RV_MAX_NAME, RV_MAX_PATH, RV_MAX_RESULT, RV_MAX_TOOL_TEXT, RV_MAX_WRITE,
-        RV_OK, RV_PACK_DELETE, RV_PACK_NEW, RV_PACK_RENDER, RV_PENDING, RV_PLUGIN_LOAD,
-        RV_PLUGIN_UNLOAD, RV_RESULT_BACKEND, RV_RESULT_INVALID_ARGUMENTS, RV_RESULT_OTHER,
-        RV_RESULT_TRANSPORT, RV_RESULT_TRUSTED, RV_RESULT_UNTRUSTED, RV_TOOL_CALL, RV_TOOL_CANCEL,
-        RV_TOOL_CHANGES_FILES, RvBytes, RvCall, RvDirEntries, RvDirEntry, RvFileAnswer,
-        RvFileError, RvFileErrorKind, RvFileType, RvHost, RvLoadArgs, RvPackInfo, RvPackNewArgs,
-        RvPackRenderArgs, RvPluginInfo, RvResultKind, RvStat, RvStatus, RvStr, RvToolCallArgs,
-        RvToolFlags, RvToolInfo, RvToolResult, RvVerb, RvWaker,
+        RV_API_MAJOR, RV_API_MINOR, RV_CALLER_MODEL, RV_CALLER_SCRIPT, RV_ERR_FILE, RV_ERR_MISUSE,
+        RV_ERR_REFUSED, RV_ERR_UNSUPPORTED, RV_FILE_ERROR_ALREADY_EXISTS, RV_FILE_ERROR_CONFLICT,
+        RV_FILE_ERROR_DENIED, RV_FILE_ERROR_IO, RV_FILE_ERROR_IS_A_DIRECTORY,
+        RV_FILE_ERROR_NOT_A_DIRECTORY, RV_FILE_ERROR_NOT_EMPTY, RV_FILE_ERROR_NOT_FOUND,
+        RV_FILE_ERROR_OTHER, RV_FILE_TYPE_DIRECTORY, RV_FILE_TYPE_FILE, RV_FILE_TYPE_OTHER,
+        RV_FILE_TYPE_SYMLINK, RV_MAX_LINE, RV_MAX_NAME, RV_MAX_PATH, RV_MAX_RESULT,
+        RV_MAX_TOOL_TEXT, RV_MAX_WRITE, RV_OK, RV_PACK_DELETE, RV_PACK_NEW, RV_PACK_RENDER,
+        RV_PENDING, RV_PLUGIN_LOAD, RV_PLUGIN_UNLOAD, RV_RESULT_BACKEND,
+        RV_RESULT_INVALID_ARGUMENTS, RV_RESULT_OTHER, RV_RESULT_TRANSPORT, RV_RESULT_TRUSTED,
+        RV_RESULT_UNTRUSTED, RV_TOOL_CALL, RV_TOOL_CANCEL, RV_TOOL_CHANGES_FILES, RvBytes, RvCall,
+        RvCaller, RvDirEntries, RvDirEntry, RvFileAnswer, RvFileError, RvFileErrorKind, RvFileType,
+        RvHost, RvLoadArgs, RvPackInfo, RvPackNewArgs, RvPackRenderArgs, RvPluginInfo,
+        RvResultKind, RvStat, RvStatus, RvStr, RvToolCallArgs, RvToolFlags, RvToolInfo,
+        RvToolResult, RvVerb, RvWaker,
     };
 
     /// One entry of the table in `layout.c`.
@@ -54,6 +55,10 @@ mod tests {
         safe fn rv_cpp_size_of_pack_render_args() -> usize;
         /// offsetof(RvPackRenderArgs, add_tool) as C++ sees it.
         safe fn rv_cpp_offset_of_pack_render_add_tool() -> usize;
+        /// sizeof(RvToolCallArgs) as C++ sees it.
+        safe fn rv_cpp_size_of_tool_call_args() -> usize;
+        /// offsetof(RvToolCallArgs, model) as C++ sees it.
+        safe fn rv_cpp_offset_of_tool_call_model() -> usize;
         /// `runvil_plugin` as C++ names it.
         safe fn rv_cpp_entry() -> unsafe extern "C" fn(*mut RvCall) -> RvStatus;
     }
@@ -213,9 +218,10 @@ mod tests {
             size!(RvWaker),
             offset!(RvWaker, ctx),
             offset!(RvWaker, wake),
+            size!(RvCaller),
             size!(RvToolCallArgs),
             offset!(RvToolCallArgs, size),
-            offset!(RvToolCallArgs, reserved),
+            offset!(RvToolCallArgs, caller),
             offset!(RvToolCallArgs, ctx),
             offset!(RvToolCallArgs, tool),
             offset!(RvToolCallArgs, arguments),
@@ -232,6 +238,9 @@ mod tests {
             offset!(RvToolCallArgs, file_copy),
             offset!(RvToolCallArgs, resources),
             offset!(RvToolCallArgs, waker),
+            offset!(RvToolCallArgs, section),
+            offset!(RvToolCallArgs, entry),
+            offset!(RvToolCallArgs, model),
             size!(RvCall),
             offset!(RvCall, size),
             offset!(RvCall, verb),
@@ -279,6 +288,8 @@ mod tests {
             value!(RV_FILE_ERROR_ALREADY_EXISTS),
             value!(RV_FILE_ERROR_NOT_EMPTY),
             value!(RV_TOOL_CHANGES_FILES),
+            value!(RV_CALLER_MODEL),
+            value!(RV_CALLER_SCRIPT),
             value!(RV_API_MAJOR),
             value!(RV_API_MINOR),
             value!(RV_MAX_NAME),
@@ -311,6 +322,15 @@ mod tests {
         assert_eq!(
             rv_cpp_offset_of_pack_render_add_tool(),
             offset_of!(RvPackRenderArgs, add_tool)
+        );
+    }
+
+    #[test]
+    fn cpp_sees_the_same_tool_call_arguments_as_rust() {
+        assert_eq!(rv_cpp_size_of_tool_call_args(), size_of::<RvToolCallArgs>());
+        assert_eq!(
+            rv_cpp_offset_of_tool_call_model(),
+            offset_of!(RvToolCallArgs, model)
         );
     }
 

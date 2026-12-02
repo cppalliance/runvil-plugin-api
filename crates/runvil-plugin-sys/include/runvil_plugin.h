@@ -139,8 +139,19 @@
  * - A tool call is a series of steps. The Host starts the call by sending
  *   `RV_TOOL_CALL` with `call->tool_call` NULL, and that step may set
  *   `call->tool_call` to state of its own. Each later step is an
- *   `RV_TOOL_CALL` with the same `tool`, `arguments`, `resources`, and
- *   `waker`, and with the `call->tool_call` the last step left.
+ *   `RV_TOOL_CALL` with the same `caller`, `tool`, `arguments`,
+ *   `resources`, `waker`, `section`, `entry`, and `model`, and with the
+ *   `call->tool_call` the last step left.
+ * - Every step is told who asked for the call and where, in its
+ *   `RvToolCallArgs`: `caller` is `RV_CALLER_MODEL` when a model
+ *   round asked for the call and `RV_CALLER_SCRIPT` when a section's
+ *   Lua script called the tool; `section` is the name of that section;
+ *   `entry` is the section entry, the value its Lua reads as `sys.id`, or
+ *   empty when none is named; and `model` is the JSON text of an object
+ *   that describes the model of the round that asked for the call, with
+ *   the keys that `model` in `RvPackRenderArgs` holds, or empty when
+ *   `caller` is `RV_CALLER_SCRIPT`. Like `tool` and `arguments`, each
+ *   string is valid for the step.
  * - A step ends the call by calling `finish` once and returning
  *   `RV_OK`. Any return other than `RV_PENDING` ends the call, and a
  *   call that ends without a result fails.
@@ -374,7 +385,7 @@ typedef struct RvCall RvCall;
 /**
  * The contract's minor version, which `RvHost` reports.
  */
-#define RV_API_MINOR 7
+#define RV_API_MINOR 8
 
 /**
  * The most bytes in a name segment, a version, or a wire name.
@@ -443,6 +454,12 @@ typedef uint32_t RvFileErrorKind;
  * integer, as `RvVerb` is.
  */
 typedef uint32_t RvToolFlags;
+
+/**
+ * Who asked for a tool call, in an `RvToolCallArgs`. A fixed-width
+ * integer, as `RvVerb` is.
+ */
+typedef uint32_t RvCaller;
 
 /**
  * A UTF-8 string that is not NUL-terminated.
@@ -846,11 +863,13 @@ struct RvWaker {
 };
 
 /**
- * The arguments of `RV_TOOL_CALL`: the tool, its arguments, the
- * function that ends the call, the file functions, the answer to the
- * file request of the call's last step, the Host's resources, and the
- * call's waker. Every step of one call gets the same `tool`,
- * `arguments`, `resources`, and `waker`.
+ * The arguments of `RV_TOOL_CALL`: who asked for the call and where,
+ * the tool, its arguments, the function that ends the call, the file
+ * functions, the answer to the file request of the call's last step, the
+ * Host's resources, the call's waker, and the model of the round that
+ * asked for the call. Every step of one call gets the same `caller`,
+ * `tool`, `arguments`, `resources`, `waker`, `section`, `entry`, and
+ * `model`.
  */
 struct RvToolCallArgs {
   /**
@@ -858,9 +877,10 @@ struct RvToolCallArgs {
    */
   uint32_t size;
   /**
-   * Zero.
+   * Who asked for the call: `RV_CALLER_MODEL` or
+   * `RV_CALLER_SCRIPT`.
    */
-  uint32_t reserved;
+  RvCaller caller;
   /**
    * The Host's context for this step, passed back as the first argument
    * of each function below. The Plugin never reads through it.
@@ -954,6 +974,23 @@ struct RvToolCallArgs {
    * Its `wake` takes the waker's own `ctx`, not the `ctx` of the step.
    */
   struct RvWaker waker;
+  /**
+   * The name of the section whose Lua was running when the call was
+   * made. Like `tool` and `arguments`, it is valid for the step.
+   */
+  struct RvStr section;
+  /**
+   * The section entry that made the call, the value a prompt's Lua
+   * reads as `sys.id`, or empty when none is named. Valid for the step.
+   */
+  struct RvStr entry;
+  /**
+   * The JSON text of an object that describes the model of the round
+   * that asked for the call, with the keys that `model` in
+   * `RvPackRenderArgs` holds, or empty when `caller` is
+   * `RV_CALLER_SCRIPT`. Valid for the step.
+   */
+  struct RvStr model;
 };
 
 /**
@@ -1182,6 +1219,16 @@ struct RvCall {
  * A call of the tool changes files of its run. Bit 0.
  */
 #define RV_TOOL_CHANGES_FILES 1
+
+/**
+ * A model round asked for the call.
+ */
+#define RV_CALLER_MODEL 0
+
+/**
+ * A section's Lua script called the tool, with `tools.call`.
+ */
+#define RV_CALLER_SCRIPT 1
 
 #ifdef __cplusplus
 extern "C" {
