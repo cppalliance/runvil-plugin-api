@@ -621,6 +621,20 @@ pub struct RvPackInfo {
 
 /// What a Pack instance tells `add_tool` about one of its tools, and what
 /// `offered` lends [`RV_PACK_RENDER`].
+///
+/// `json` is the UTF-8 JSON text (at most [`RV_MAX_TOOL_JSON`] bytes) of an
+/// object with:
+/// - required `name` (string, 1 to [`RV_MAX_NAME`] bytes, one name segment),
+///   `description` (non-empty string, at most [`RV_MAX_TOOL_TEXT`] bytes), and
+///   `input_schema` (JSON object);
+/// - optional `pack` (string), `wire_name` (string, 1 to [`RV_MAX_NAME`] bytes
+///   matching `[A-Za-z][A-Za-z0-9_-]{0,63}`), `title` (string),
+///   `output_schema` (JSON object), and boolean hints `read_only_hint`,
+///   `destructive_hint`, `idempotent_hint`, and `open_world_hint` (each omitted
+///   or `null` when unset);
+/// - optional boolean execution flags `structured_output`, `survives_stop`,
+///   `describes_tools`, `model_only_call`, and `changes_files` (each defaulting
+///   to `false` when omitted).
 #[repr(C)]
 #[derive(Debug)]
 pub struct RvToolInfo {
