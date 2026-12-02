@@ -7,7 +7,8 @@ use std::ffi::c_void;
 use std::{mem, ptr};
 
 use runvil_plugin_sys::{
-    RV_ERR_UNSUPPORTED, RV_PACK_RENDER, RvPackRenderArgs, RvStatus, RvStr, RvToolInfo,
+    RV_ERR_UNSUPPORTED, RV_MAX_TOOL_JSON, RV_PACK_RENDER, RvPackRenderArgs, RvStatus, RvStr,
+    RvToolInfo,
 };
 
 use super::json;
@@ -97,6 +98,11 @@ impl PackRun<'_> {
             let Ok(json) = serde_json::to_string(tool) else {
                 panic!("offered ToolInfo failed to serialize: {}", tool.name);
             };
+            assert!(
+                json.len() <= RV_MAX_TOOL_JSON,
+                "offered ToolInfo JSON exceeds {RV_MAX_TOOL_JSON} bytes: {}",
+                tool.name
+            );
             jsons.push(json);
         }
         let infos: Vec<RvToolInfo> = jsons
