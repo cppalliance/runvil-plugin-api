@@ -190,6 +190,8 @@ name = "runvil-plugin-sdk"
 version = "0.8.0"
 dependencies = [
  "runvil-plugin-sys",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

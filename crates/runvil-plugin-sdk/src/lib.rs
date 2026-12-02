@@ -144,6 +144,7 @@ mod pack;
 #[cfg(any(test, feature = "test-support"))]
 pub mod testing;
 mod tool;
+pub mod tool_info;
 
 pub use entry::entry;
 pub use file::{DirEntry, FileError, FileErrorKind, FileFuture, FileType, Stat};

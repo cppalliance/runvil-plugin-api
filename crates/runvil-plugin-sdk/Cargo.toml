@@ -11,6 +11,8 @@ publish = false
 
 [dependencies]
 runvil-plugin-sys.workspace = true
+serde.workspace = true
+serde_json.workspace = true
 
 [features]
 # `testing`, a fake Host for a Plugin crate's own tests; Plugin crates
