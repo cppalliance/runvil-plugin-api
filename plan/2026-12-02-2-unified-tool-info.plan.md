@@ -35,7 +35,7 @@ Replace the separate tool, prompt-annotation, MCP-listing, and wire-schema struc
 
 Every downstream `Cargo.toml` pins `https://github.com/cppalliance/<repo>` (`upstream`) by exact commit SHA, while local `master` pushes to `git@github.com:vinniefalco/<repo>.git` (`origin`). Therefore each wave completes its `origin` push -> PR -> green CI -> `upstream` merge cycle before the next wave pins its merged `upstream` SHA:
 
-1. **Stay on `master`** (no topical branches; `origin` is the fork, `upstream` is `cppalliance/*`). Sync `master` with `upstream/master` before starting each repo.
+1. **Stay on `master`** (no topical branches; `origin` is the fork, `upstream` is `cppalliance/*`). Sync `master` with `upstream/master` before starting each repo. File paths within each wave section below are relative to that wave's repository root.
 2. **Plan copy commit first**: Commit 1 in every touched repo adds `plan/2026-12-02-2-unified-tool-info.plan.md` so every commit message follows `.cursor/rules/commit.mdc` (`Plan: /plan/2026-12-02-2-unified-tool-info.plan.md`).
 3. **Every commit is independently green**: Before each `git commit`, run `cargo fmt`, `cargo clippy` (warnings denied), and the workspace test suite (+ `xtask` / `public-api` / MSRV checks where applicable) so `git bisect` passes at every single commit.
 4. **PR & merge per wave**: Push `master` to `origin`, open a PR against `cppalliance/<repo>:master` via `gh pr create`, monitor GitHub Actions checks and review comments until green, address any findings in follow-up testable commits, merge the PR to `upstream` via `gh pr merge`, and `git fetch upstream && git merge --ff-only upstream/master` locally to capture the exact merged `upstream` SHA for the next wave.
@@ -60,7 +60,7 @@ flowchart TD
 ### Wave 1a: `gateway-client` (3 Testable Commits -> Merged Upstream SHA `G`)
 
 - **Commit 1**: Add `plan/2026-12-02-2-unified-tool-info.plan.md`.
-- **Commit 2 (additive, keeps `ToolSchema` compiling)**: Add `gateway-client/crates/gateway-types/src/tool.rs` + unit tests, re-export `ToolInfo` from `gateway-client/crates/gateway-types/src/lib.rs` and `gateway-client/crates/gateway-client/src/lib.rs`, and update both `public-api.txt` snapshots:
+- **Commit 2 (additive, keeps `ToolSchema` compiling)**: Add `crates/gateway-types/src/tool.rs` + unit tests, re-export `ToolInfo` from `crates/gateway-types/src/lib.rs` and `crates/gateway-client/src/lib.rs`, and update both `public-api.txt` snapshots:
   - Rust 1.85 syntax (no `let` chains), no `#[non_exhaustive]`, `<= 100` lines and `<= 7` args per function, `use std::fmt;`, text-only doc fences, and intra-doc links scoped strictly to `ToolInfo`:
 
 ```rust
@@ -103,7 +103,7 @@ pub struct ToolInfo {
 ```
 
   - Provide infallible `ToolInfo::new(name, description, input_schema)`, `with_*` builders, `effective_wire_name(&self) -> Cow<'_, str>`, `qualified_name(&self) -> Cow<'_, str>`, and field getters.
-- **Commit 3 (replace `ToolSchema` with concrete `Arc<ToolInfo>`)**: Update `gateway-client/crates/gateway-types/src/request.rs`, `request-tests.rs`, `gateway-client/crates/gateway-types/src/broker.rs`, and `gateway-client/crates/gateway-client/src/transport.rs`. Keep `tools` concrete (`Option<&[Arc<ToolInfo>]>` on `build_request_body` and `GatewayClient::complete`; `Vec<Arc<ToolInfo>>` on `InferenceBroker::chat`) so all 22 bare `None` / `Some(&[])` call sites infer cleanly without `E0282`. Validate `(tool.effective_wire_name(), &tool.input_schema)` via `validate_tool_schema` (retaining `ErrorCode::ToolSchemaInvalid = 509`), refresh both `public-api.txt` files, verify all CI gates (`+1.88`, `dylint`, `deny`, `nextest`), push to `origin`, open PR, and merge to `upstream` -> SHA `G`.
+- **Commit 3 (replace `ToolSchema` with concrete `Arc<ToolInfo>`)**: Update `crates/gateway-types/src/request.rs`, `request-tests.rs`, `crates/gateway-types/src/broker.rs`, and `crates/gateway-client/src/transport.rs`. Keep `tools` concrete (`Option<&[Arc<ToolInfo>]>` on `build_request_body` and `GatewayClient::complete`; `Vec<Arc<ToolInfo>>` on `InferenceBroker::chat`) so all 22 bare `None` / `Some(&[])` call sites infer cleanly without `E0282`. Validate `(tool.effective_wire_name(), &tool.input_schema)` via `validate_tool_schema` (retaining `ErrorCode::ToolSchemaInvalid = 509`), refresh both `public-api.txt` files, verify all CI gates (`+1.88`, `dylint`, `deny`, `nextest`), push to `origin`, open PR, and merge to `upstream` -> SHA `G`.
 
 ### Wave 1b: `runvil-plugin-api` v0.9.0 (3 Testable Commits -> Merged Upstream SHA `P`)
 
@@ -120,22 +120,22 @@ pub struct ToolInfo {
 
 In each of `runvil-plugin-std`, `runvil-plugin-bashkit`, and `runvil-plugin-web` independently in parallel:
 - **Commit 1**: Add `plan/2026-12-02-2-unified-tool-info.plan.md`.
-- **Commit 2**: Pin `runvil-plugin-sdk = "0.9.0"` at `P`, pass `serde_json::Value` directly to `ToolInfo::new` using `.with_wire_name(...)` and `.with_changes_files(true)`, update `[ToolInfo::with_changes_files]` doc link in `runvil-plugin-std/crates/plugin-std/src/lib.rs`, and update `tool.input_schema` assertions in `pack-tests.rs` and `web-tests.rs`.
+- **Commit 2**: Pin `runvil-plugin-sdk = "0.9.0"` at `P`, pass `serde_json::Value` directly to `ToolInfo::new` using `.with_wire_name(...)` and `.with_changes_files(true)`, update `[ToolInfo::with_changes_files]` doc link in `crates/plugin-std/src/lib.rs` (in `runvil-plugin-std`), and update `tool.input_schema` assertions in `pack-tests.rs` and `web-tests.rs`.
 - Verify all checks (`build-checks`, `clippy`, `test`, `doc`), push to `origin`, open PRs, and merge to `upstream` -> SHAs `S`, `B`, `W`.
 
 ### Wave 2b: `runvil-harness` (4 Testable Commits -> Merged Upstream SHA `H`)
 
 - **Commit 1**: Add `plan/2026-12-02-2-unified-tool-info.plan.md`.
 - **Commit 2 (pin `gateway-types` at `G` and unify `ToolInfo` across Engine, Harness, and `plugin-mcp` while keeping loader on 0.8)**:
-  - Update `runvil-harness/Cargo.toml` to pin `gateway-client` / `gateway-types` at `G`.
-  - Delete `runvil_types::tools::ToolInfo` in `runvil-harness/crates/runvil-internal/types/src/tools.rs` and re-export `gateway_types::ToolInfo`. Split 2+ segment `ToolId`s at the first `/` (`pack` + `name`) and index `(ToolId, Arc<ToolInfo>)` inside `ToolCatalog`, `OfferedTool::Catalog`, `ToolBinding`, and `LuaToolHandle` (keeping `.id() -> &ToolId` borrowed at all 30+ Engine sites and `.parameters` userdata reading `input_schema`).
+  - Update `Cargo.toml` to pin `gateway-client` / `gateway-types` at `G`.
+  - Delete `runvil_types::tools::ToolInfo` in `crates/runvil-internal/types/src/tools.rs` and re-export `gateway_types::ToolInfo`. Split 2+ segment `ToolId`s at the first `/` (`pack` + `name`) and index `(ToolId, Arc<ToolInfo>)` inside `ToolCatalog`, `OfferedTool::Catalog`, `ToolBinding`, and `LuaToolHandle` (keeping `.id() -> &ToolId` borrowed at all 30+ Engine sites and `.parameters` userdata reading `input_schema`).
   - Update `Effect::Chat` (`tools: Vec<Arc<ToolInfo>>`), `scope.rs`, `RunPacks`, `plugin-mcp` (`rmcp::model::Tool` -> `Arc<ToolInfo>` preserving `title`, `output_schema`, and hints while keeping `mcp/get_dynamic_tools` output unchanged), `harness-plugin-loader` (adapting 0.8 `RvToolInfo` into new `ToolInfo`), `harness-gateway-client`, and facades (`runvil-engine`, `runvil`, dropping `ToolSchema` re-exports and blessing `public-api.txt`). Every workspace test and `xtask` check passes at this commit.
 - **Commit 3 (embed `Arc<ToolInfo>` in `Frontmatter` / `Prompt` and drop `pub struct Annotations`)**:
-  - In `runvil-harness/crates/runvil-internal/prompt/src/frontmatter.rs` and `prompt.rs`, keep private `RawAnnotations` so every YAML error message and span test in `frontmatter-tests-annotations.rs` stays identical, build `tool: Arc<ToolInfo>` on `Frontmatter` (keeping `.name()`, `.description()`, `.title()`, `.args()` delegating on `Frontmatter` and adding `Frontmatter::tool_info` + `Prompt::tool_info`), remove `Annotations` from `runvil-engine` and `runvil`, and bless `public-api.txt`.
+  - In `crates/runvil-internal/prompt/src/frontmatter.rs` and `prompt.rs`, keep private `RawAnnotations` so every YAML error message and span test in `frontmatter-tests-annotations.rs` stays identical, build `tool: Arc<ToolInfo>` on `Frontmatter` (keeping `.name()`, `.description()`, `.title()`, `.args()` delegating on `Frontmatter` and adding `Frontmatter::tool_info` + `Prompt::tool_info`), remove `Annotations` from `runvil-engine` and `runvil`, and bless `public-api.txt`.
 - **Commit 4 (pin `runvil-plugin-sys = "0.9.0"` at `P` and switch loader + `test-plugin` to JSON `RvToolInfo`)**:
   - Pin `runvil-plugin-sys = "0.9.0"` at `P` in `Cargo.toml`.
-  - Delete `AddedTool`, `Offered`, and `raw_parameters` in `runvil-harness/crates/harness-internal/plugin-loader/src/pack.rs` and `session.rs`, deserializing `RvToolInfo.json` straight into `ToolInfo` (keeping `Vec<String>` alive across `send_render`).
-  - Update zero-dep `runvil-harness/crates/harness-internal/test-plugin/src/lib.rs` + `lib-tests.rs` to contract `0.9` (`size == 24`, balanced-brace `object_of` helper for `"shape"`), add a `build-xtask` sync check when sibling repos are present, and update `decisions/tools-and-packs.md` and `decisions/prompt-language.md`.
+  - Delete `AddedTool`, `Offered`, and `raw_parameters` in `crates/harness-internal/plugin-loader/src/pack.rs` and `session.rs`, deserializing `RvToolInfo.json` straight into `ToolInfo` (keeping `Vec<String>` alive across `send_render`).
+  - Update zero-dep `crates/harness-internal/test-plugin/src/lib.rs` + `lib-tests.rs` to contract `0.9` (`size == 24`, balanced-brace `object_of` helper for `"shape"`), add a `build-xtask` sync check when sibling repos are present, and update `decisions/tools-and-packs.md` and `decisions/prompt-language.md`.
 - Run full pre-push + CI suite (`docs-claims.mjs`, `clippy`, `nextest`, `xtask tidy`, `+nightly-2026-09-05 xtask api`, `dylint`, `deny`), push to `origin`, open PR, and merge to `upstream` -> SHA `H`.
 
 ## Wave 3: `runvil-workshop` and `runvil` (Sequential Final Wave)
@@ -143,11 +143,11 @@ In each of `runvil-plugin-std`, `runvil-plugin-bashkit`, and `runvil-plugin-web`
 ### Wave 3a: `runvil-workshop` (3 Testable Commits -> Merged Upstream SHA `K`)
 
 - **Commit 1**: Add `plan/2026-12-02-2-unified-tool-info.plan.md`.
-- **Commit 2 (pins + broker)**: Update `runvil-workshop/Cargo.toml` to pin `runvil-harness` (`H`), `runvil-plugin-sdk` `0.9.0` (`P`), and `std-plugin` (`S`), `bashkit-plugin` (`B`), `web-plugin` (`W`), and switch `WorkshopBroker::chat` in `runvil-workshop/crates/workshop/server/src/agents/broker.rs` to `Vec<Arc<runvil::ToolInfo>>`. Verify `cargo test` and `xtask tidy`.
-- **Commit 3 (`/prompts/contract` + UI)**: Flatten `&**prompt.tool_info()` onto `ContractResponse` in `runvil-workshop/crates/workshop/server/src/routes/prompts.rs` (keeping explicit `null` for absent `runvil` and `max_tool_iterations`), and update `prompts-tests.rs`, `runvil-workshop/crates/workshop/ui/src/services/run-api.ts`, `run-rows.ts`, `test/run-api.mjs`, and `test/run-panel.mjs`.
+- **Commit 2 (pins + broker)**: Update `Cargo.toml` to pin `runvil-harness` (`H`), `runvil-plugin-sdk` `0.9.0` (`P`), and `std-plugin` (`S`), `bashkit-plugin` (`B`), `web-plugin` (`W`), and switch `WorkshopBroker::chat` in `crates/workshop/server/src/agents/broker.rs` to `Vec<Arc<runvil::ToolInfo>>`. Verify `cargo test` and `xtask tidy`.
+- **Commit 3 (`/prompts/contract` + UI)**: Flatten `&**prompt.tool_info()` onto `ContractResponse` in `crates/workshop/server/src/routes/prompts.rs` (keeping explicit `null` for absent `runvil` and `max_tool_iterations`), and update `prompts-tests.rs`, `crates/workshop/ui/src/services/run-api.ts`, `run-rows.ts`, `test/run-api.mjs`, and `test/run-panel.mjs`.
 - Verify Rust + UI tests + `xtask tidy`, push to `origin`, open PR, and merge to `upstream` -> SHA `K`.
 
 ### Wave 3b: `runvil` (2 Testable Commits -> Merged Upstream)
 
 - **Commit 1**: Add `plan/2026-12-02-2-unified-tool-info.plan.md`.
-- **Commit 2**: Pin `[workspace.metadata.workshop]` in `runvil/Cargo.toml` to SHA `K`, verify `xtask`, push to `origin`, open PR, and merge to `upstream`.
+- **Commit 2**: Pin `[workspace.metadata.workshop]` in `Cargo.toml` to SHA `K`, verify `xtask`, push to `origin`, open PR, and merge to `upstream`.
