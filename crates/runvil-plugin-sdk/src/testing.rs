@@ -500,23 +500,25 @@ impl Call<'_> {
         self
     }
 
-    /// Runs the call to its end, as [`PackRun::call`] does: sends a step
-    /// with [`Call::step`], and after each one that returns `RV_PENDING`
-    /// waits with [`Call::wait`] until the call is due its next step.
+    /// Runs the call to its end, as [`PackRun::call`] does: waits with
+    /// [`Call::wait`] until the call is due its next step, and then sends
+    /// a step with [`Call::step`], until a step ends the call.
     ///
     /// # Errors
     /// Returns the [`Failure`] the Harness would report for a call that
     /// breaks the contract; see [`Call::step`].
     ///
     /// # Panics
-    /// Panics when the call has ended, or when a step parks the call and
-    /// the Plugin does not wake it within 60 seconds; see [`Call::wait`].
+    /// Panics when the call has ended, when `caller` is
+    /// [`Caller::Script`] and `model` is not empty, or when a step parks
+    /// the call and the Plugin does not wake it within 60 seconds; see
+    /// [`Call::step`] and [`Call::wait`].
     pub fn run(mut self) -> Result<ToolResult, Failure> {
         loop {
+            self.wait();
             if let Some(result) = self.step()? {
                 return Ok(result);
             }
-            self.wait();
         }
     }
 
@@ -552,9 +554,16 @@ impl Call<'_> {
     /// call, and the file request of a step that failed is not performed.
     ///
     /// # Panics
-    /// Panics when the call has ended, which the Harness never steps.
+    /// Panics when the call has ended, or when `caller` is
+    /// [`Caller::Script`] and `model` is not empty, which the Harness
+    /// never sends.
     pub fn step(&mut self) -> Result<Option<ToolResult>, Failure> {
         assert!(!self.ended, "the call has ended and takes no more steps");
+        assert!(
+            self.caller != Caller::Script || self.model.is_empty(),
+            "a script call has no model: {}",
+            self.model
+        );
         let mut call = RvCall {
             tool_call: self.state,
             ..self.pack.new_call(RV_TOOL_CALL)

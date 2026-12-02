@@ -405,7 +405,7 @@ mod tests {
 
         let result = pack
             .start("other", "{}")
-            .with_caller(Caller::Script)
+            .with_caller(Caller::Model)
             .with_section("Ask")
             .with_entry("0.2")
             .with_model(r#"{"name":"m"}"#)
@@ -417,13 +417,54 @@ mod tests {
             assert_eq!(
                 step_origin,
                 (
-                    RV_CALLER_SCRIPT,
+                    RV_CALLER_MODEL,
                     "Ask".to_owned(),
                     "0.2".to_owned(),
                     r#"{"name":"m"}"#.to_owned(),
                 )
             );
         }
+
+        let script_result = pack
+            .start("tool", "{}")
+            .with_caller(Caller::Script)
+            .with_section("Only")
+            .with_entry("0.1")
+            .run();
+        assert_eq!(script_result, Ok(Ok(ToolOutput::untrusted("tool {}"))));
+        assert_eq!(
+            ORIGIN.take(),
+            vec![(
+                RV_CALLER_SCRIPT,
+                "Only".to_owned(),
+                "0.1".to_owned(),
+                String::new()
+            )]
+        );
+    }
+
+    #[test]
+    fn run_waits_for_a_pending_call_before_sending_its_next_step() {
+        let loaded = fixture::load(Breach::None).unwrap();
+        let pack = loaded.new_pack("acme/fixture").unwrap();
+        let mut call = pack.start("other", "{}");
+        assert_eq!(call.step(), Ok(None));
+        assert_eq!(
+            call.run(),
+            Ok(Ok(ToolOutput::untrusted("other after 2 steps")))
+        );
+    }
+
+    #[test]
+    #[should_panic(expected = "a script call has no model: {\"name\":\"m\"}")]
+    fn a_script_call_with_a_model_is_the_tests_own_fault() {
+        let loaded = fixture::load(Breach::None).unwrap();
+        let pack = loaded.new_pack("acme/fixture").unwrap();
+        let _result = pack
+            .start("tool", "{}")
+            .with_caller(Caller::Script)
+            .with_model(r#"{"name":"m"}"#)
+            .step();
     }
 
     #[test]

@@ -150,8 +150,8 @@
  *   empty when none is named; and `model` is the JSON text of an object
  *   that describes the model of the round that asked for the call, with
  *   the keys that `model` in `RvPackRenderArgs` holds, or empty when
- *   `caller` is `RV_CALLER_SCRIPT`. Like `tool` and `arguments`, each
- *   string is valid for the step.
+ *   none is named, as when `caller` is `RV_CALLER_SCRIPT`. Like `tool`
+ *   and `arguments`, each string is valid for the step.
  * - A step ends the call by calling `finish` once and returning
  *   `RV_OK`. Any return other than `RV_PENDING` ends the call, and a
  *   call that ends without a result fails.
@@ -987,8 +987,8 @@ struct RvToolCallArgs {
   /**
    * The JSON text of an object that describes the model of the round
    * that asked for the call, with the keys that `model` in
-   * `RvPackRenderArgs` holds, or empty when `caller` is
-   * `RV_CALLER_SCRIPT`. Valid for the step.
+   * `RvPackRenderArgs` holds, or empty when none is named, as when
+   * `caller` is `RV_CALLER_SCRIPT`. Valid for the step.
    */
   struct RvStr model;
 };

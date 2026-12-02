@@ -252,6 +252,9 @@ unsafe fn start(call: *mut RvCall, args: &RvToolCallArgs) -> Result<Box<Call>, R
     else {
         return Err(RV_ERR_MISUSE);
     };
+    if caller == Caller::Script && !model.is_empty() {
+        return Err(RV_ERR_MISUSE);
+    }
     let state =
         CallState::new(tool, arguments, resources).with_origin(caller, section, entry, model);
     // SAFETY: `args` belongs to the open step.
@@ -330,11 +333,11 @@ mod tests {
     use std::time::Duration;
 
     use runvil_plugin_sys::{
-        RV_ERR_MISUSE, RV_MAX_RESULT, RV_OK, RV_TOOL_CALL, RV_TOOL_CANCEL, RvCall, RvStatus, RvStr,
-        RvToolCallArgs,
+        RV_CALLER_SCRIPT, RV_ERR_MISUSE, RV_MAX_RESULT, RV_OK, RV_TOOL_CALL, RV_TOOL_CANCEL,
+        RvCall, RvStatus, RvStr, RvToolCallArgs,
     };
 
-    use crate::entry::{entry, size_field};
+    use crate::entry::{entry, rv_str, size_field};
     use crate::testing::{self, Failure};
     use crate::{
         BoxFuture, Caller, Pack, PackInfo, Plugin, Refusal, ToolCall, ToolError, ToolErrorKind,
@@ -784,9 +787,16 @@ mod tests {
     /// Bytes that are not UTF-8.
     static NOT_UTF8: [u8; 2] = [0xff, 0xfe];
 
-    /// The entry point of [`Tools`], behind a Host that lends every step
-    /// resources that are not UTF-8.
-    unsafe extern "C" fn garbled(call: *mut RvCall) -> RvStatus {
+    /// Calls `entry::<Tools>(call)`, replacing the `RvToolCallArgs` of a
+    /// step with what `edit` returns.
+    ///
+    /// # Safety
+    /// The fake Host made `call`, with an `RvToolCallArgs` behind `args`
+    /// for a step.
+    unsafe fn replace_step_args(
+        call: *mut RvCall,
+        edit: impl FnOnce(RvToolCallArgs) -> RvToolCallArgs,
+    ) -> RvStatus {
         // SAFETY: the fake Host made `call`, with an `RvToolCallArgs`
         // behind `args` for a step. The copy lent in its place lives
         // until the entry point has returned, and the Host's own is put
@@ -796,17 +806,31 @@ mod tests {
                 return entry::<Tools>(call);
             }
             let lent = (*call).args;
-            let args = RvToolCallArgs {
-                resources: RvStr {
-                    ptr: NOT_UTF8.as_ptr().cast(),
-                    len: NOT_UTF8.len(),
-                },
-                ..lent.cast::<RvToolCallArgs>().read()
-            };
+            let args = edit(lent.cast::<RvToolCallArgs>().read());
             (*call).args = (&raw const args).cast();
             let status = entry::<Tools>(call);
             (*call).args = lent;
             status
+        }
+    }
+
+    /// An `RvStr` pointing at [`NOT_UTF8`].
+    fn non_utf8_str() -> RvStr {
+        RvStr {
+            ptr: NOT_UTF8.as_ptr().cast(),
+            len: NOT_UTF8.len(),
+        }
+    }
+
+    /// The entry point of [`Tools`], behind a Host that lends every step
+    /// resources that are not UTF-8.
+    unsafe extern "C" fn garbled(call: *mut RvCall) -> RvStatus {
+        // SAFETY: the fake Host made `call`.
+        unsafe {
+            replace_step_args(call, |args| RvToolCallArgs {
+                resources: non_utf8_str(),
+                ..args
+            })
         }
     }
 
@@ -851,86 +875,57 @@ mod tests {
     fn an_unknown_caller_or_non_utf8_origin_or_model_text_is_a_misuse() {
         unsafe extern "C" fn bad_caller(call: *mut RvCall) -> RvStatus {
             // SAFETY: the fake Host made `call`.
-            unsafe {
-                if (*call).verb != RV_TOOL_CALL {
-                    return entry::<Tools>(call);
-                }
-                let lent = (*call).args;
-                let args = RvToolCallArgs {
-                    caller: 2,
-                    ..lent.cast::<RvToolCallArgs>().read()
-                };
-                (*call).args = (&raw const args).cast();
-                let status = entry::<Tools>(call);
-                (*call).args = lent;
-                status
-            }
+            unsafe { replace_step_args(call, |args| RvToolCallArgs { caller: 2, ..args }) }
         }
 
         unsafe extern "C" fn bad_section(call: *mut RvCall) -> RvStatus {
             // SAFETY: the fake Host made `call`.
             unsafe {
-                if (*call).verb != RV_TOOL_CALL {
-                    return entry::<Tools>(call);
-                }
-                let lent = (*call).args;
-                let args = RvToolCallArgs {
-                    section: RvStr {
-                        ptr: NOT_UTF8.as_ptr().cast(),
-                        len: NOT_UTF8.len(),
-                    },
-                    ..lent.cast::<RvToolCallArgs>().read()
-                };
-                (*call).args = (&raw const args).cast();
-                let status = entry::<Tools>(call);
-                (*call).args = lent;
-                status
+                replace_step_args(call, |args| RvToolCallArgs {
+                    section: non_utf8_str(),
+                    ..args
+                })
             }
         }
 
         unsafe extern "C" fn bad_entry(call: *mut RvCall) -> RvStatus {
             // SAFETY: the fake Host made `call`.
             unsafe {
-                if (*call).verb != RV_TOOL_CALL {
-                    return entry::<Tools>(call);
-                }
-                let lent = (*call).args;
-                let args = RvToolCallArgs {
-                    entry: RvStr {
-                        ptr: NOT_UTF8.as_ptr().cast(),
-                        len: NOT_UTF8.len(),
-                    },
-                    ..lent.cast::<RvToolCallArgs>().read()
-                };
-                (*call).args = (&raw const args).cast();
-                let status = entry::<Tools>(call);
-                (*call).args = lent;
-                status
+                replace_step_args(call, |args| RvToolCallArgs {
+                    entry: non_utf8_str(),
+                    ..args
+                })
             }
         }
 
         unsafe extern "C" fn bad_model(call: *mut RvCall) -> RvStatus {
             // SAFETY: the fake Host made `call`.
             unsafe {
-                if (*call).verb != RV_TOOL_CALL {
-                    return entry::<Tools>(call);
-                }
-                let lent = (*call).args;
-                let args = RvToolCallArgs {
-                    model: RvStr {
-                        ptr: NOT_UTF8.as_ptr().cast(),
-                        len: NOT_UTF8.len(),
-                    },
-                    ..lent.cast::<RvToolCallArgs>().read()
-                };
-                (*call).args = (&raw const args).cast();
-                let status = entry::<Tools>(call);
-                (*call).args = lent;
-                status
+                replace_step_args(call, |args| RvToolCallArgs {
+                    model: non_utf8_str(),
+                    ..args
+                })
             }
         }
 
-        for entry_fn in [bad_caller, bad_section, bad_entry, bad_model] {
+        unsafe extern "C" fn script_with_model(call: *mut RvCall) -> RvStatus {
+            // SAFETY: the fake Host made `call`.
+            unsafe {
+                replace_step_args(call, |args| RvToolCallArgs {
+                    caller: RV_CALLER_SCRIPT,
+                    model: rv_str(r#"{"name":"m"}"#),
+                    ..args
+                })
+            }
+        }
+
+        for entry_fn in [
+            bad_caller,
+            bad_section,
+            bad_entry,
+            bad_model,
+            script_with_model,
+        ] {
             // SAFETY: each wrapper follows the contract apart from the
             // field under test, and never unwinds.
             let loaded = unsafe { testing::load_entry(entry_fn) }.unwrap();
