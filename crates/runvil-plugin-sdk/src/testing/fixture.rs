@@ -32,6 +32,10 @@ thread_local! {
     /// What each step the fixture on this thread got was lent: the
     /// resources, and the address of the waker's `ctx`.
     pub(super) static LENT: RefCell<Vec<(String, usize)>> = const { RefCell::new(Vec::new()) };
+    /// The caller, section, entry, and model each step the fixture on
+    /// this thread got was lent.
+    pub(super) static ORIGIN: RefCell<Vec<(u32, String, String, String)>> =
+        const { RefCell::new(Vec::new()) };
 }
 
 /// The one rule the fixture breaks.
@@ -319,9 +323,17 @@ unsafe fn tool_call(call: *mut RvCall, args: &RvToolCallArgs, breach: Breach) ->
     // Host only ever sends UTF-8.
     let (tool, arguments) = unsafe { (text(args.tool), text(args.arguments)) };
     WAKER.set(Some(args.waker));
-    // SAFETY: the Host keeps the resources valid for the step.
-    let resources = unsafe { text(args.resources) }.to_owned();
+    // SAFETY: the Host keeps the strings valid for the step.
+    let (resources, section, entry, model) = unsafe {
+        (
+            text(args.resources).to_owned(),
+            text(args.section).to_owned(),
+            text(args.entry).to_owned(),
+            text(args.model).to_owned(),
+        )
+    };
     LENT.with_borrow_mut(|lent| lent.push((resources, args.waker.ctx.addr())));
+    ORIGIN.with_borrow_mut(|origin| origin.push((args.caller, section, entry, model)));
     if !args.answer.is_null() {
         ANSWERS.set(ANSWERS.get() + 1);
     }

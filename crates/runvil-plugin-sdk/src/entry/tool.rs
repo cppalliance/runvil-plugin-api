@@ -330,11 +330,11 @@ mod tests {
     use std::time::Duration;
 
     use runvil_plugin_sys::{
-        RV_CALLER_SCRIPT, RV_ERR_MISUSE, RV_MAX_RESULT, RV_OK, RV_TOOL_CALL, RV_TOOL_CANCEL,
-        RvCall, RvStatus, RvStr, RvToolCallArgs,
+        RV_ERR_MISUSE, RV_MAX_RESULT, RV_OK, RV_TOOL_CALL, RV_TOOL_CANCEL, RvCall, RvStatus, RvStr,
+        RvToolCallArgs,
     };
 
-    use crate::entry::{entry, rv_str, size_field};
+    use crate::entry::{entry, size_field};
     use crate::testing::{self, Failure};
     use crate::{
         BoxFuture, Caller, Pack, PackInfo, Plugin, Refusal, ToolCall, ToolError, ToolErrorKind,
@@ -821,42 +821,29 @@ mod tests {
 
     #[test]
     fn a_call_copies_the_caller_section_entry_and_model_on_its_first_step() {
-        unsafe extern "C" fn with_script_origin(call: *mut RvCall) -> RvStatus {
-            // SAFETY: the fake Host made `call`, with an `RvToolCallArgs`
-            // behind `args` for a step.
-            unsafe {
-                if (*call).verb != RV_TOOL_CALL {
-                    return entry::<Tools>(call);
-                }
-                let lent = (*call).args;
-                let args = RvToolCallArgs {
-                    caller: RV_CALLER_SCRIPT,
-                    section: rv_str("Only"),
-                    entry: rv_str(""),
-                    model: rv_str(""),
-                    ..lent.cast::<RvToolCallArgs>().read()
-                };
-                (*call).args = (&raw const args).cast();
-                let status = entry::<Tools>(call);
-                (*call).args = lent;
-                status
-            }
-        }
-
         let loaded = testing::load::<Tools>().unwrap();
         let pack = loaded.new_pack("acme/tools").unwrap();
         assert_eq!(
             pack.call("origin", "{}"),
             Ok(Ok(ToolOutput::trusted("model|Test|0.0|-")))
         );
-
-        // SAFETY: `with_script_origin` follows the contract and never
-        // unwinds.
-        let loaded = unsafe { testing::load_entry(with_script_origin) }.unwrap();
-        let pack = loaded.new_pack("acme/tools").unwrap();
         assert_eq!(
-            pack.call("origin", "{}"),
+            pack.start("origin", "{}")
+                .with_caller(Caller::Script)
+                .with_section("Only")
+                .with_entry("")
+                .with_model("")
+                .run(),
             Ok(Ok(ToolOutput::trusted("script|Only|-|-")))
+        );
+        assert_eq!(
+            pack.start("origin", "{}")
+                .with_caller(Caller::Model)
+                .with_section("Ask")
+                .with_entry("0.2")
+                .with_model(r#"{"name":"m"}"#)
+                .run(),
+            Ok(Ok(ToolOutput::trusted(r#"model|Ask|0.2|{"name":"m"}"#)))
         );
     }
 

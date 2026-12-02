@@ -47,8 +47,14 @@
 //! [`Failure::Rejected`] that names the tool. A model-facing tool that the
 //! render listed is called with [`PackRun::call`] under that name.
 //!
-//! Every call is lent the Host's resources, the JSON text of an object.
-//! It is `{}` unless [`PackRun::with_resources`] gives the run another:
+//! Every call is lent a caller, a section, an entry, a model, and the
+//! Host's resources. By default a call is from [`Caller::Model`], in the
+//! section `"Test"` with the entry `"0.0"` and no model, and [`Call`] has
+//! [`with_caller`](Call::with_caller), [`with_section`](Call::with_section),
+//! [`with_entry`](Call::with_entry), and [`with_model`](Call::with_model)
+//! to set others before [`Call::run`] or the first [`Call::step`]. The
+//! resources are `{}` unless [`PackRun::with_resources`] gives the run
+//! another:
 //!
 //! ```text
 //! let resources = r#"{"acme/search":{"url":"http://127.0.0.1:9/search"}}"#;
@@ -81,9 +87,9 @@ use std::time::Duration;
 use std::{mem, ptr};
 
 use runvil_plugin_sys::{
-    PluginEntry, RV_API_MAJOR, RV_API_MINOR, RV_CALLER_MODEL, RV_OK, RV_PACK_DELETE, RV_PACK_NEW,
-    RV_PENDING, RV_PLUGIN_LOAD, RV_PLUGIN_UNLOAD, RV_TOOL_CALL, RV_TOOL_CANCEL, RvCall, RvHost,
-    RvLoadArgs, RvPackNewArgs, RvStatus, RvToolCallArgs,
+    PluginEntry, RV_API_MAJOR, RV_API_MINOR, RV_CALLER_MODEL, RV_CALLER_SCRIPT, RV_OK,
+    RV_PACK_DELETE, RV_PACK_NEW, RV_PENDING, RV_PLUGIN_LOAD, RV_PLUGIN_UNLOAD, RV_TOOL_CALL,
+    RV_TOOL_CANCEL, RvCall, RvHost, RvLoadArgs, RvPackNewArgs, RvStatus, RvToolCallArgs,
 };
 
 use self::session::{Described, Session, Verb};
@@ -91,7 +97,7 @@ pub use self::tree::Files;
 use self::wake::WakerCell;
 use crate::entry::{rv_str, size_field};
 use crate::tool::Resources;
-use crate::{Plugin, ToolError, ToolInfo, ToolOutput, entry};
+use crate::{Caller, Plugin, ToolError, ToolInfo, ToolOutput, entry};
 
 /// How a tool call ended: its output, or its failure.
 pub type ToolResult = Result<ToolOutput, ToolError>;
@@ -354,18 +360,13 @@ impl PackRun<'_> {
     /// step parks the call and the Plugin does not wake it within 60
     /// seconds; see [`Call::wait`].
     pub fn call(&self, tool: &str, arguments: &str) -> Result<ToolResult, Failure> {
-        let mut call = self.start(tool, arguments);
-        loop {
-            if let Some(result) = call.step()? {
-                return Ok(result);
-            }
-            call.wait();
-        }
+        self.start(tool, arguments).run()
     }
 
     /// Starts one call of `tool` with `arguments`, the JSON text of its
-    /// arguments, for a test that sends each step itself. Nothing is sent
-    /// until the first [`Call::step`].
+    /// arguments, for a test that configures who asked for the call or
+    /// sends each step itself. Nothing is sent until [`Call::run`] or the
+    /// first [`Call::step`].
     ///
     /// # Panics
     /// Panics when the instance added no tool named `tool` and no render
@@ -381,8 +382,12 @@ impl PackRun<'_> {
         );
         Call {
             pack: self,
+            caller: Caller::Model,
             tool: tool.to_owned(),
             arguments: arguments.to_owned(),
+            section: "Test".to_owned(),
+            entry: "0.0".to_owned(),
+            model: String::new(),
             state: ptr::null_mut(),
             pending: false,
             ended: false,
@@ -417,8 +422,12 @@ impl Drop for PackRun<'_> {
 #[derive(Debug)]
 pub struct Call<'a> {
     pack: &'a PackRun<'a>,
+    caller: Caller,
     tool: String,
     arguments: String,
+    section: String,
+    entry: String,
+    model: String,
     /// What the last step left in `call->tool_call`.
     state: *mut c_void,
     /// Whether the last step returned `RV_PENDING`.
@@ -434,6 +443,91 @@ pub struct Call<'a> {
 }
 
 impl Call<'_> {
+    /// Sets who asked for the call, in place of [`Caller::Model`].
+    ///
+    /// # Panics
+    /// Panics when a step of the call has been sent already.
+    #[must_use]
+    pub fn with_caller(mut self, caller: Caller) -> Self {
+        self.assert_unstarted();
+        self.caller = caller;
+        self
+    }
+
+    /// Sets the name of the section that made the call, in place of
+    /// `"Test"`.
+    ///
+    /// # Panics
+    /// Panics when a step of the call has been sent already.
+    #[must_use]
+    pub fn with_section(mut self, section: impl Into<String>) -> Self {
+        self.assert_unstarted();
+        self.section = section.into();
+        self
+    }
+
+    /// Sets the section entry (`sys.id`) that made the call, in place of
+    /// `"0.0"`. An empty string lends an empty `entry`, which
+    /// [`ToolCall::entry`](crate::ToolCall::entry) reads as `None`.
+    ///
+    /// # Panics
+    /// Panics when a step of the call has been sent already.
+    #[must_use]
+    pub fn with_entry(mut self, entry: impl Into<String>) -> Self {
+        self.assert_unstarted();
+        self.entry = entry.into();
+        self
+    }
+
+    /// Sets the JSON text describing the model of the round that asked
+    /// for the call, in place of an empty string. An empty string lends
+    /// an empty `model`, which [`ToolCall::model`](crate::ToolCall::model)
+    /// reads as `None`.
+    ///
+    /// # Panics
+    /// Panics when a step of the call has been sent already, or when
+    /// `model` is neither empty nor the JSON text of an object, which the
+    /// Harness never sends.
+    #[must_use]
+    pub fn with_model(mut self, model: impl Into<String>) -> Self {
+        self.assert_unstarted();
+        let model = model.into();
+        assert!(
+            model.is_empty() || json::is_object(&model),
+            "the model must be a JSON object or empty: {model}"
+        );
+        self.model = model;
+        self
+    }
+
+    /// Runs the call to its end, as [`PackRun::call`] does: sends a step
+    /// with [`Call::step`], and after each one that returns `RV_PENDING`
+    /// waits with [`Call::wait`] until the call is due its next step.
+    ///
+    /// # Errors
+    /// Returns the [`Failure`] the Harness would report for a call that
+    /// breaks the contract; see [`Call::step`].
+    ///
+    /// # Panics
+    /// Panics when the call has ended, or when a step parks the call and
+    /// the Plugin does not wake it within 60 seconds; see [`Call::wait`].
+    pub fn run(mut self) -> Result<ToolResult, Failure> {
+        loop {
+            if let Some(result) = self.step()? {
+                return Ok(result);
+            }
+            self.wait();
+        }
+    }
+
+    /// Checks that no step of the call has been sent yet.
+    fn assert_unstarted(&self) {
+        assert!(
+            self.state.is_null() && !self.pending && !self.ended,
+            "the call's origin and model are fixed before its first step"
+        );
+    }
+
     /// Sends one `RV_TOOL_CALL`. Returns `None` when the step returned
     /// `RV_PENDING`, which parks the call, and the tool's own result once
     /// the call ended. [`Call::wait`] blocks until a parked call is due
@@ -476,7 +570,10 @@ impl Call<'_> {
         let (status, mut session) = session::open(Verb::ToolCall, |ctx| {
             let args = RvToolCallArgs {
                 size: size_field::<RvToolCallArgs>(),
-                caller: RV_CALLER_MODEL,
+                caller: match self.caller {
+                    Caller::Model => RV_CALLER_MODEL,
+                    Caller::Script => RV_CALLER_SCRIPT,
+                },
                 ctx,
                 tool: rv_str(&self.tool),
                 arguments: rv_str(&self.arguments),
@@ -493,9 +590,9 @@ impl Call<'_> {
                 file_copy: file::file_copy,
                 resources: rv_str(self.pack.resources.text()),
                 waker: WakerCell::waker(&self.waker),
-                section: rv_str("Test"),
-                entry: rv_str("0.0"),
-                model: rv_str(""),
+                section: rv_str(&self.section),
+                entry: rv_str(&self.entry),
+                model: rv_str(&self.model),
             };
             call.args = (&raw const args).cast();
             // SAFETY: `load_entry`'s caller guaranteed `entry` follows the

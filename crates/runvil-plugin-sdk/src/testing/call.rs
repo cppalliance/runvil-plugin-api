@@ -79,11 +79,11 @@ mod tests {
 
     use std::time::Duration;
 
-    use runvil_plugin_sys::RV_ERR_UNSUPPORTED;
+    use runvil_plugin_sys::{RV_CALLER_MODEL, RV_CALLER_SCRIPT, RV_ERR_UNSUPPORTED};
 
-    use crate::testing::fixture::{self, ANSWERS, Breach, CANCELS, LENT, WAKER};
+    use crate::testing::fixture::{self, ANSWERS, Breach, CANCELS, LENT, ORIGIN, WAKER};
     use crate::testing::{Failure, Files};
-    use crate::{ToolError, ToolErrorKind, ToolOutput};
+    use crate::{Caller, ToolError, ToolErrorKind, ToolOutput};
 
     #[test]
     fn a_call_that_follows_the_contract_ends_with_its_result_and_no_cancel() {
@@ -385,5 +385,62 @@ mod tests {
         let mut call = pack.start("tool", "{}");
         let _result = call.step();
         let _again = call.step();
+    }
+
+    #[test]
+    fn every_step_of_a_call_is_lent_its_caller_section_entry_and_model() {
+        let loaded = fixture::load(Breach::None).unwrap();
+        let pack = loaded.new_pack("acme/fixture").unwrap();
+        let _ = ORIGIN.take();
+        assert!(pack.call("tool", "{}").is_ok());
+        assert_eq!(
+            ORIGIN.take(),
+            vec![(
+                RV_CALLER_MODEL,
+                "Test".to_owned(),
+                "0.0".to_owned(),
+                String::new()
+            )]
+        );
+
+        let result = pack
+            .start("other", "{}")
+            .with_caller(Caller::Script)
+            .with_section("Ask")
+            .with_entry("0.2")
+            .with_model(r#"{"name":"m"}"#)
+            .run();
+        assert_eq!(result, Ok(Ok(ToolOutput::untrusted("other after 2 steps"))));
+        let origin = ORIGIN.take();
+        assert_eq!(origin.len(), 3, "one for each step");
+        for step_origin in origin {
+            assert_eq!(
+                step_origin,
+                (
+                    RV_CALLER_SCRIPT,
+                    "Ask".to_owned(),
+                    "0.2".to_owned(),
+                    r#"{"name":"m"}"#.to_owned(),
+                )
+            );
+        }
+    }
+
+    #[test]
+    #[should_panic(expected = "the model must be a JSON object or empty: [1]")]
+    fn a_model_that_is_not_an_object_is_the_tests_own_fault() {
+        let loaded = fixture::load(Breach::None).unwrap();
+        let pack = loaded.new_pack("acme/fixture").unwrap();
+        let _call = pack.start("tool", "{}").with_model("[1]");
+    }
+
+    #[test]
+    #[should_panic(expected = "the call's origin and model are fixed before its first step")]
+    fn setting_a_calls_origin_after_a_step_is_the_tests_own_fault() {
+        let loaded = fixture::load(Breach::None).unwrap();
+        let pack = loaded.new_pack("acme/fixture").unwrap();
+        let mut call = pack.start("other", "{}");
+        assert_eq!(call.step(), Ok(None));
+        let _call = call.with_caller(Caller::Script);
     }
 }
