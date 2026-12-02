@@ -61,7 +61,12 @@
 //! request, parks for good. A long job awaits [`next_step`], which ends
 //! the step and wakes the call for the next one.
 //!
-//! [`ToolCall::resources`] lends what the Host offers every Plugin, such
+//! [`ToolCall::caller`], [`ToolCall::section`], [`ToolCall::entry`], and
+//! [`ToolCall::model`] tell the tool who asked for the call and where:
+//! whether a model round or a section's Lua script called it, the name
+//! of that section and its entry (`sys.id`), and, for a model call, the
+//! JSON text describing that round's model. [`ToolCall::resources`] lends
+//! what the Host offers every Plugin, such
 //! as the address and the key of a service: the JSON text of an object
 //! keyed by resource name, as it was when the call started.
 //!
@@ -104,9 +109,10 @@
 //!   code [`export_plugin!`] expands to, and `testing`. A Plugin written
 //!   against it needs none.
 //! - What the Host lends in the answer to a file request is copied before
-//!   the step polls the call's future, and the tool name, the arguments,
-//!   and the Host's resources are copied on a call's first step, so
-//!   nothing a Plugin holds points into the Host's memory.
+//!   the step polls the call's future, and the caller, the tool name, the
+//!   arguments, the Host's resources, the section, the entry, and the
+//!   model are copied on a call's first step, so nothing a Plugin holds
+//!   points into the Host's memory.
 //! - The Host's resources can hold a key. They sit in one private type
 //!   whose `Debug` prints none of them, so no `Debug` of a [`ToolCall`]
 //!   or of the fake Host's values does.
@@ -143,7 +149,9 @@ pub use entry::entry;
 pub use file::{DirEntry, FileError, FileErrorKind, FileFuture, FileType, Stat};
 pub use pack::{BoxFuture, Pack, PackInfo, RenderContext};
 pub use runvil_plugin_sys as sys;
-pub use tool::{NextStep, ToolCall, ToolError, ToolErrorKind, ToolInfo, ToolOutput, next_step};
+pub use tool::{
+    Caller, NextStep, ToolCall, ToolError, ToolErrorKind, ToolInfo, ToolOutput, next_step,
+};
 
 /// A Plugin: the instance the Host holds while the Plugin is loaded, and
 /// the maker of each run's Pack instances.

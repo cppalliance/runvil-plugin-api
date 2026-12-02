@@ -1,6 +1,6 @@
 //! A tool as data, [`ToolInfo`]; what one call of it is lent,
-//! [`ToolCall`]; how the call ends, [`ToolOutput`] or [`ToolError`]; and
-//! [`next_step`], which splits a long call into steps.
+//! [`ToolCall`] and [`Caller`]; how the call ends, [`ToolOutput`] or
+//! [`ToolError`]; and [`next_step`], which splits a long call into steps.
 
 use std::fmt;
 use std::future::Future;
@@ -74,11 +74,22 @@ impl ToolInfo {
     }
 }
 
-/// What one tool call lends its [`Pack`](crate::Pack): the tool's name,
-/// the call's arguments, the Host's resources, and the files of the
-/// call's run. It borrows from the call, so a Pack cannot keep it past
-/// the call's end. Its `Debug` prints none of the resources, because
-/// they can hold a key.
+/// Who asked for a [`ToolCall`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum Caller {
+    /// A model round asked for the call.
+    Model,
+    /// A section's Lua script called the tool, with `tools.call`.
+    Script,
+}
+
+/// What one tool call lends its [`Pack`](crate::Pack): who asked for the
+/// call and where, the tool's name, the call's arguments, the model of
+/// the round that asked for the call, the Host's resources, and the
+/// files of the call's run. It borrows from the call, so a Pack cannot
+/// keep it past the call's end. Its `Debug` prints none of the
+/// resources, because they can hold a key.
 ///
 /// The file methods ask the Host, so the run's policy applies to every
 /// operation, and one the policy denies fails like any other. Each
@@ -121,6 +132,37 @@ impl<'a> ToolCall<'a> {
     #[must_use]
     pub fn arguments(&self) -> &'a str {
         &self.state.arguments
+    }
+
+    /// Returns who asked for the call: a model round, or a section's Lua
+    /// script.
+    #[must_use]
+    pub fn caller(&self) -> Caller {
+        self.state.caller
+    }
+
+    /// Returns the name of the section whose Lua was running when the
+    /// call was made.
+    #[must_use]
+    pub fn section(&self) -> &'a str {
+        &self.state.section
+    }
+
+    /// Returns the section entry that made the call, the value a
+    /// prompt's Lua reads as `sys.id`, or `None` when the Host named
+    /// none.
+    #[must_use]
+    pub fn entry(&self) -> Option<&'a str> {
+        self.state.entry.as_deref()
+    }
+
+    /// Returns the JSON text of an object that describes the model of
+    /// the round that asked for the call, with the keys that
+    /// [`RenderContext::model`](crate::RenderContext::model) holds, or
+    /// `None` when the Host named none, as on a script call.
+    #[must_use]
+    pub fn model(&self) -> Option<&'a str> {
+        self.state.model.as_deref()
     }
 
     /// The Host's resources as they were when the call started: the JSON
@@ -282,16 +324,20 @@ impl fmt::Debug for Resources {
     }
 }
 
-/// What one tool call keeps for all of its steps: the copies of its tool
-/// name, its arguments, and the Host's resources that a [`ToolCall`]
-/// reads, and the file requests its file methods make. The Host lends
-/// the three texts for one step only, so the call's first step copies
-/// them here.
+/// What one tool call keeps for all of its steps: who asked for the call
+/// and where, the copies of its tool name, its arguments, the model, and
+/// the Host's resources that a [`ToolCall`] reads, and the file requests
+/// its file methods make. The Host lends the strings for one step only,
+/// so the call's first step copies them here.
 #[derive(Debug)]
 pub(crate) struct CallState {
+    pub(crate) caller: Caller,
     pub(crate) tool: String,
     pub(crate) arguments: String,
     pub(crate) resources: Resources,
+    pub(crate) section: String,
+    pub(crate) entry: Option<String>,
+    pub(crate) model: Option<String>,
     /// The call's file requests: its futures queue them, and its steps
     /// take them to the Host and bring the answers back.
     pub(crate) requests: Requests,
@@ -302,11 +348,32 @@ impl CallState {
     /// which has asked for no file.
     pub(crate) fn new(tool: &str, arguments: &str, resources: &str) -> CallState {
         CallState {
+            caller: Caller::Model,
             tool: tool.to_owned(),
             arguments: arguments.to_owned(),
             resources: Resources::new(resources),
+            section: String::new(),
+            entry: None,
+            model: None,
             requests: Requests::default(),
         }
+    }
+
+    /// Sets who asked for the call, the section and its entry, and the
+    /// model of the round that asked for the call. Empty `entry` and
+    /// `model` texts become `None`.
+    pub(crate) fn with_origin(
+        mut self,
+        caller: Caller,
+        section: &str,
+        entry: &str,
+        model: &str,
+    ) -> CallState {
+        self.caller = caller;
+        section.clone_into(&mut self.section);
+        self.entry = (!entry.is_empty()).then(|| entry.to_owned());
+        self.model = (!model.is_empty()).then(|| model.to_owned());
+        self
     }
 }
 
@@ -450,7 +517,9 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::task::{Context, Poll, Wake, Waker};
 
-    use super::{CallState, ToolCall, ToolError, ToolErrorKind, ToolInfo, ToolOutput, next_step};
+    use super::{
+        CallState, Caller, ToolCall, ToolError, ToolErrorKind, ToolInfo, ToolOutput, next_step,
+    };
     use crate::file::Request;
     use crate::{FileError, FileErrorKind};
 
@@ -486,11 +555,27 @@ mod tests {
 
     #[test]
     fn a_tool_call_lends_the_tool_name_the_arguments_and_the_resources() {
-        let state = CallState::new("fetch", r#"{"url":"x"}"#, RESOURCES);
+        let state = CallState::new("fetch", r#"{"url":"x"}"#, RESOURCES).with_origin(
+            Caller::Model,
+            "Ask",
+            "0.1",
+            r#"{"name":"m"}"#,
+        );
         let call = ToolCall::new(&state);
+        assert_eq!(call.caller(), Caller::Model);
         assert_eq!(call.tool(), "fetch");
         assert_eq!(call.arguments(), r#"{"url":"x"}"#);
         assert_eq!(call.resources(), RESOURCES);
+        assert_eq!(call.section(), "Ask");
+        assert_eq!(call.entry(), Some("0.1"));
+        assert_eq!(call.model(), Some(r#"{"name":"m"}"#));
+        let script =
+            CallState::new("fetch", "{}", "{}").with_origin(Caller::Script, "Only", "", "");
+        let script_call = ToolCall::new(&script);
+        assert_eq!(script_call.caller(), Caller::Script);
+        assert_eq!(script_call.section(), "Only");
+        assert_eq!(script_call.entry(), None);
+        assert_eq!(script_call.model(), None);
     }
 
     #[test]
