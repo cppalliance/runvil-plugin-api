@@ -9,12 +9,14 @@ use std::ptr;
 
 use runvil_plugin_sys::{
     RV_ERR_UNSUPPORTED, RV_OK, RV_PACK_DELETE, RV_PACK_NEW, RV_PENDING, RV_PLUGIN_LOAD,
-    RV_PLUGIN_UNLOAD, RV_RESULT_UNTRUSTED, RV_TOOL_CALL, RV_TOOL_CANCEL, RV_TOOL_CHANGES_FILES,
-    RvCall, RvLoadArgs, RvPackInfo, RvPackNewArgs, RvPluginInfo, RvStatus, RvStr, RvToolCallArgs,
-    RvToolInfo, RvToolResult, RvWaker,
+    RV_PLUGIN_UNLOAD, RV_RESULT_UNTRUSTED, RV_TOOL_CALL, RV_TOOL_CANCEL, RvCall, RvLoadArgs,
+    RvPackInfo, RvPackNewArgs, RvPluginInfo, RvStatus, RvStr, RvToolCallArgs, RvToolInfo,
+    RvToolResult, RvWaker,
 };
+use serde_json::json;
 
 use super::{Failure, Loaded, load_entry};
+use crate::ToolInfo;
 use crate::entry::{rv_str, size_field};
 
 thread_local! {
@@ -67,20 +69,30 @@ pub(super) enum Breach {
     PackFunctionInLoad,
     /// Adds a tool through a `ctx` that is not its call's.
     PackCtx,
+    /// Adds a tool whose `RvToolInfo` has a nonzero `reserved`.
+    ToolReserved,
+    /// Adds a tool whose `json` is not valid `ToolInfo` JSON.
+    ToolBadJson,
+    /// Adds a tool whose name exceeds 64 bytes.
+    ToolNameTooLong,
     /// Adds a tool whose name is not one segment.
     ToolName,
     /// Adds one tool twice.
     ToolTwice,
     /// Adds a tool whose wire name has a `/`.
     WireName,
+    /// Adds a tool whose wire name is `Some("")`.
+    WireNameEmpty,
     /// Adds a tool whose wire name starts with a digit instead of an ASCII letter.
     WireNameLeadingDigit,
+    /// Adds a tool whose wire name exceeds 64 bytes.
+    WireNameTooLong,
     /// Adds a tool with an empty description.
     NoDescription,
-    /// Adds a tool whose parameters are a JSON array.
-    Parameters,
-    /// Adds a tool whose flags set a bit the contract does not name.
-    ToolFlags,
+    /// Adds a tool whose input schema is a JSON array.
+    InputSchema,
+    /// Adds a tool whose output schema is a JSON array.
+    OutputSchema,
     /// Calls `describe_plugin` during `RV_PACK_NEW`.
     LoadFunctionInPackNew,
     /// Declines to make its Pack instance.
@@ -230,7 +242,8 @@ unsafe fn load_verb(call: *mut RvCall, args: &RvLoadArgs, breach: Breach) -> RvS
             (args.insert_pack)(args.ctx, &raw const pack);
         }
         if breach == Breach::PackFunctionInLoad {
-            let tool = tool_info(breach);
+            let json = first_tool_json(breach);
+            let tool = rv_tool(&json, false);
             super::pack::add_tool(args.ctx, &raw const tool);
         }
         (*call).plugin = dangling();
@@ -238,20 +251,47 @@ unsafe fn load_verb(call: *mut RvCall, args: &RvLoadArgs, breach: Breach) -> RvS
     RV_OK
 }
 
-/// The fixture's first tool.
-fn tool_info(breach: Breach) -> RvToolInfo {
+/// Builds an [`RvToolInfo`] borrowing `json`.
+fn rv_tool(json: &str, bad_reserved: bool) -> RvToolInfo {
     RvToolInfo {
         size: size_field::<RvToolInfo>(),
-        flags: if breach == Breach::ToolFlags { 2 } else { 0 },
-        name: text_unless(breach, Breach::ToolName, "tool", "Not A Segment"),
-        wire_name: match breach {
-            Breach::WireName => rv_str("web/fetch"),
-            Breach::WireNameLeadingDigit => rv_str("0_fetch"),
-            _ => rv_str("Tool"),
-        },
-        description: text_unless(breach, Breach::NoDescription, "A fixture tool.", ""),
-        parameters: text_unless(breach, Breach::Parameters, "{}", "[]"),
+        reserved: u32::from(bad_reserved),
+        json: rv_str(json),
     }
+}
+
+/// The JSON string for the fixture's first tool under `breach`.
+fn first_tool_json(breach: Breach) -> String {
+    if breach == Breach::ToolBadJson {
+        return "{not json".to_owned();
+    }
+    let name = match breach {
+        Breach::ToolNameTooLong => "a".repeat(65),
+        Breach::ToolName => "Not A Segment".to_owned(),
+        _ => "tool".to_owned(),
+    };
+    let description = if breach == Breach::NoDescription {
+        ""
+    } else {
+        "A fixture tool."
+    };
+    let input_schema = if breach == Breach::InputSchema {
+        json!([])
+    } else {
+        json!({})
+    };
+    let wire_name = match breach {
+        Breach::WireName => "web/fetch".to_owned(),
+        Breach::WireNameEmpty => String::new(),
+        Breach::WireNameLeadingDigit => "0_fetch".to_owned(),
+        Breach::WireNameTooLong => "a".repeat(65),
+        _ => "Tool".to_owned(),
+    };
+    let mut tool = ToolInfo::new(name, description, input_schema).with_wire_name(wire_name);
+    if breach == Breach::OutputSchema {
+        tool = tool.with_output_schema(json!([]));
+    }
+    serde_json::to_string(&tool).unwrap()
 }
 
 /// Answers `RV_PACK_NEW`.
@@ -260,28 +300,29 @@ fn tool_info(breach: Breach) -> RvToolInfo {
 /// `call` and `args` are the fake Host's open call.
 unsafe fn pack_new(call: *mut RvCall, args: &RvPackNewArgs, breach: Breach) -> RvStatus {
     let ctx = ctx_unless(breach, Breach::PackCtx, args.ctx);
-    let first = tool_info(breach);
-    let other = RvToolInfo {
-        flags: RV_TOOL_CHANGES_FILES,
-        name: rv_str("other"),
-        wire_name: rv_str(""),
-        description: rv_str("Another fixture tool."),
-        ..tool_info(Breach::None)
-    };
-    let asks = RvToolInfo {
-        name: rv_str("asks"),
-        wire_name: rv_str(""),
-        description: rv_str("A fixture tool that reads a file."),
-        ..tool_info(Breach::None)
-    };
-    let parks = RvToolInfo {
-        name: rv_str("parks"),
-        wire_name: rv_str(""),
-        description: rv_str("A fixture tool that wakes nothing."),
-        ..tool_info(Breach::None)
-    };
-    // SAFETY: the open call's own functions, and structs that outlive each
-    // call.
+    let first_json = first_tool_json(breach);
+    let other_json = serde_json::to_string(
+        &ToolInfo::new("other", "Another fixture tool.", json!({})).with_changes_files(true),
+    )
+    .unwrap();
+    let asks_json = serde_json::to_string(&ToolInfo::new(
+        "asks",
+        "A fixture tool that reads a file.",
+        json!({}),
+    ))
+    .unwrap();
+    let parks_json = serde_json::to_string(&ToolInfo::new(
+        "parks",
+        "A fixture tool that wakes nothing.",
+        json!({}),
+    ))
+    .unwrap();
+    let first = rv_tool(&first_json, breach == Breach::ToolReserved);
+    let other = rv_tool(&other_json, false);
+    let asks = rv_tool(&asks_json, false);
+    let parks = rv_tool(&parks_json, false);
+    // SAFETY: the open call's own functions, and structs and JSON strings
+    // that outlive each call.
     unsafe {
         match breach {
             Breach::RefusePack => return (args.refuse)(args.ctx, rv_str("no instance today")),

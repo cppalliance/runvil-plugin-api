@@ -34,7 +34,7 @@
 //!         vec![ToolInfo::new(
 //!             "greet",
 //!             "Returns a greeting.",
-//!             r#"{"type":"object","properties":{}}"#,
+//!             serde_json::json!({"type": "object", "properties": {}}),
 //!         )]
 //!     }
 //!
@@ -81,30 +81,30 @@
 //! later step goes on with the answer. The run's policy applies to every
 //! request, and one that fails resolves to a [`FileError`] that leaves
 //! the call running. A tool that changes files says so with
-//! [`ToolInfo::changes_files`], and the Host then runs each of its calls
-//! by itself among the calls one reply of a model asks for.
+//! [`ToolInfo::with_changes_files`], and the Host then runs each of its
+//! calls by itself among the calls one reply of a model asks for.
 //!
 //! A Pack may shape what a model is shown with [`Pack::render`]. The Host
 //! calls it when a section entry's first model round is about to
 //! advertise its tools, with the section entry, the model as JSON text,
 //! and the catalog tools the section offered from the Pack. The answer
 //! lists the tools the model sees. A tool listed under the name of an
-//! offered tool is that catalog tool: it may take another wire name and
-//! description, and its parameters stay as offered, so one catalog name
-//! always means one parameter schema. A tool listed under a name that no
-//! tool of the instance's catalog has is a model-facing tool, which only a
-//! model calls and which a Pack answers by its own name. A catalog tool
-//! the section did not offer in this set may not be listed. A Pack that
-//! does not override `render` shows the offered tools as they are.
+//! offered tool is that catalog tool: it may take another wire name,
+//! description, or metadata, and its input schema stays equal to the
+//! offered schema, so one catalog name always means one input schema. A
+//! tool listed under a name that no tool of the instance's catalog has is
+//! a model-facing tool, which only a model calls and which a Pack answers
+//! by its own name. A catalog tool the section did not offer in this set
+//! may not be listed. A Pack that does not override `render` shows the
+//! offered tools as they are.
 //!
 //! The `test-support` feature adds `testing`, a fake Host for a Plugin
 //! crate's own tests.
 //!
 //! ## Invariants
 //!
-//! - Depends on `runvil-plugin-sys` alone, which it re-exports as [`sys`].
-//!   JSON crosses as text, which a Plugin parses with a library of its
-//!   own.
+//! - Depends on `runvil-plugin-sys`, `serde`, and `serde_json`, and
+//!   re-exports `runvil-plugin-sys` as [`sys`].
 //! - The crate's `unsafe` sits in [`entry`] and its child modules, the
 //!   code [`export_plugin!`] expands to, and `testing`. A Plugin written
 //!   against it needs none.
@@ -144,15 +144,14 @@ mod pack;
 #[cfg(any(test, feature = "test-support"))]
 pub mod testing;
 mod tool;
-pub mod tool_info;
+mod tool_info;
 
 pub use entry::entry;
 pub use file::{DirEntry, FileError, FileErrorKind, FileFuture, FileType, Stat};
 pub use pack::{BoxFuture, Pack, PackInfo, RenderContext};
 pub use runvil_plugin_sys as sys;
-pub use tool::{
-    Caller, NextStep, ToolCall, ToolError, ToolErrorKind, ToolInfo, ToolOutput, next_step,
-};
+pub use tool::{Caller, NextStep, ToolCall, ToolError, ToolErrorKind, ToolOutput, next_step};
+pub use tool_info::ToolInfo;
 
 /// A Plugin: the instance the Host holds while the Plugin is loaded, and
 /// the maker of each run's Pack instances.

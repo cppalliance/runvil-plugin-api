@@ -7,7 +7,7 @@
 //!
 //! ## Invariants
 //!
-//! - Uses `runvil-plugin-sdk` alone and writes no `unsafe`.
+//! - Uses `runvil-plugin-sdk` and `serde_json`, and writes no `unsafe`.
 
 use runvil_plugin_sdk::{
     BoxFuture, Pack, PackInfo, Plugin, Refusal, ToolCall, ToolError, ToolInfo, ToolOutput,
@@ -43,7 +43,7 @@ impl Pack for Greeter {
         vec![ToolInfo::new(
             "greet",
             "Returns a greeting.",
-            r#"{"type":"object","properties":{}}"#,
+            serde_json::json!({"type": "object", "properties": {}}),
         )]
     }
 
@@ -87,7 +87,7 @@ mod tests {
             [ToolInfo::new(
                 "greet",
                 "Returns a greeting.",
-                r#"{"type":"object","properties":{}}"#,
+                serde_json::json!({"type": "object", "properties": {}}),
             )]
         );
         assert_eq!(

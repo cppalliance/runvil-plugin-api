@@ -356,7 +356,9 @@ mod tests {
     /// has ended.
     static KEPT: Mutex<Option<Waker>> = Mutex::new(None);
 
-    const SCHEMA: &str = r#"{"type":"object","properties":{}}"#;
+    fn schema() -> serde_json::Value {
+        serde_json::json!({"type": "object", "properties": {}})
+    }
 
     /// Resources that hold a key, which no `Debug` may print.
     const RESOURCES: &str = r#"{"acme/search":{"api_key":"hunter2"}}"#;
@@ -476,7 +478,7 @@ mod tests {
                 "idle",
             ]
             .into_iter()
-            .map(|name| ToolInfo::new(name, "A tool.", SCHEMA))
+            .map(|name| ToolInfo::new(name, "A tool.", schema()))
             .collect()
         }
 

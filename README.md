@@ -35,10 +35,11 @@ edition = "2024"
 crate-type = ["cdylib"]
 
 [dependencies]
-runvil-plugin-sdk = { git = "https://github.com/cppalliance/runvil-plugin-api", tag = "api-v0.8.0" }
+runvil-plugin-sdk = { git = "https://github.com/cppalliance/runvil-plugin-api", tag = "api-v0.9.0" }
+serde_json = "1"
 
 [dev-dependencies]
-runvil-plugin-sdk = { git = "https://github.com/cppalliance/runvil-plugin-api", tag = "api-v0.8.0", features = ["test-support"] }
+runvil-plugin-sdk = { git = "https://github.com/cppalliance/runvil-plugin-api", tag = "api-v0.9.0", features = ["test-support"] }
 ```
 
 `src/lib.rs`:
@@ -74,7 +75,7 @@ impl Pack for Greeter {
         vec![ToolInfo::new(
             "greet",
             "Returns a greeting.",
-            r#"{"type":"object","properties":{}}"#,
+            serde_json::json!({"type": "object", "properties": {}}),
         )]
     }
 
@@ -89,45 +90,44 @@ export_plugin!(Acme);
 `cargo build --release` writes `acme_plugin.dll` (Windows), `libacme_plugin.so` (Linux), or `libacme_plugin.dylib` (macOS) to `target/release`. That one file goes in the Host's Plugin directory. `examples/hello-plugin` is a complete Plugin with tests.
 
 - The Plugin's name and version, and the name and description of each Pack, are checked when the Plugin is compiled: one the Harness would reject fails the build, with a message naming the rule.
-- The Pack's name is a vendor and a Pack id joined by `/`. A prompt reaches the tool above as `hello/greet`, the Pack id and the tool's name. A model calls it by its wire name, which is `hello_greet` unless `ToolInfo::wire_name` sets another.
-- Arguments and parameter schemas cross as JSON text, so the SDK needs no JSON library. A Plugin parses `call.arguments()` with one of its own.
+- The Pack's name is a vendor and a Pack id joined by `/`. A prompt reaches the tool above as `hello/greet`, the Pack id and the tool's name. A model calls it by its wire name, which is `hello_greet` unless `ToolInfo::with_wire_name` sets another.
+- `ToolInfo` holds the tool's `input_schema` (and optional `output_schema`) as `serde_json::Value`, along with optional title, MCP hints, and execution flags, and crosses the C ABI as compact JSON text inside `RvToolInfo`. Tool call arguments cross as JSON text, which a Plugin parses from `call.arguments()`.
 - `call.caller()` says whether a model round (`Caller::Model`) or a section's Lua script (`Caller::Script`) asked for the call. `call.section()` names the section that made the call, `call.entry()` is the section entry (`sys.id`) when the Host names one, and `call.model()` is the JSON text describing the model of the round that asked for the call, or `None` on a script call.
 - `call.resources()` is what the Host offers every Plugin, such as the address and the key of a service: the JSON text of an object keyed by resource name, as it was when the call started, and `{}` when the Host offers nothing. A Plugin parses it the same way. It can hold a key, so no `Debug` in the SDK prints it, and a Plugin puts none of it in an output or a failure.
 - A tool call is a future the Host polls once per step. A `Pending` parks the call, and the Host sends the next step when the future's waker is woken. So a call may wait on a waker like any Rust future: on a timer, a channel, or a task on a runtime the Plugin owns. A future that returns `Pending` without arranging a wake, and without a file request, parks for good. A call that does a long job awaits `next_step()` every so often, which ends the step and wakes the call for the next one, so that no step works for long and the Host can abandon the call between two steps.
 - A tool reaches the files of its run through its `ToolCall`. `stat`, `list`, `read`, and `read_range` read them, and `write`, `append`, `mkdir`, `remove`, `rename`, and `copy` change them. Each returns a future, as in `call.read(path).await`. Awaiting it ends the step with a request to the Host, and a later step goes on with the answer, so the run's policy applies to every operation. An operation that fails resolves to a `FileError` with a kind and the Host's words for what went wrong, and the call goes on, so the tool decides what the model reads. An answer comes only with a step, so a file method is awaited inside the future that `Pack::call` returns. A file future gets its answer only when a step polls it, so it does not work inside a set that polls a child only after that child's waker fired, such as `FuturesUnordered`.
-- A tool that changes files says so with `ToolInfo::changes_files()`. Of the calls one reply of a model asks for, the Host runs a call of such a tool by itself, so two changes of one reply happen in the order the reply lists them.
+- A tool that changes files says so with `ToolInfo::with_changes_files(true)`. Of the calls one reply of a model asks for, the Host runs a call of such a tool by itself, so two changes of one reply happen in the order the reply lists them.
 - A panic in `load`, `new_pack`, or `render` reaches the Host as a refusal, and a panic in a tool call ends that call as a failure. None unwinds into the Host.
 
 ### Catalog tools and model-facing tools
 
-A tool a Pack lists when its instance is made, with `tools`, is a **catalog tool**. A prompt's Lua can call it by its id, such as `fs/edit`, a section offers it to a model with `tools.offer("fs/edit")` or offers the whole Pack with `tools.offer("fs")`, and its parameters are the same for the whole run, so a prompt author can read them in the Host's docs.
+A tool a Pack lists when its instance is made, with `tools`, is a **catalog tool**. A prompt's Lua can call it by its id, such as `fs/edit`, a section offers it to a model with `tools.offer("fs/edit")` or offers the whole Pack with `tools.offer("fs")`, and its input schema is the same for the whole run, so a prompt author can read it in the Host's docs.
 
 Models are trained on particular tool shapes. A Claude model expects a string-replace tool, and an OpenAI model expects a tool that takes a diff. A section is one heading of a prompt, a section entry is one run of it, and its tools come in two sets: the ones every round of the section sends, and the ones the model finds through two discovery tools. A Pack shows each model the shape it was trained on with `Pack::render`, which the Host calls when a section entry's first model round is about to advertise its tools. `render` gets the section entry, the model as JSON text, and the catalog tools the section offered, and returns the tools the model is shown. The Host keeps that answer for the whole section entry.
 
 - A tool the Pack leaves out of the answer is not shown to the model.
-- A tool the Pack lists under the `name` of an offered tool is that catalog tool. It may take another `wire_name` and `description`, and its `parameters` stay as offered. So one catalog name always means one parameter schema, and Lua can still call the tool by its id.
-- A tool the Pack lists under a name that no tool of its catalog has is a **model-facing tool**. Only a model calls it, and no script can name it. It is how a model sees other parameters than the catalog's: the Pack lists it under a name of its own, and `Pack::call` answers its calls by that name. A catalog tool the section did not offer in this set may not be listed under its own name.
+- A tool the Pack lists under the `name` of an offered tool is that catalog tool. It may take another `wire_name`, `description`, or metadata, and its `input_schema` stays equal to the offered schema. So one catalog name always means one input schema, and Lua can still call the tool by its id.
+- A tool the Pack lists under a name that no tool of its catalog has is a **model-facing tool**. Only a model calls it, and no script can name it. It is how a model sees another `input_schema` than the catalog's: the Pack lists it under a name of its own, and `Pack::call` answers its calls by that name. A catalog tool the section did not offer in this set may not be listed under its own name.
 
-For example, a Pack `acme/fs` lists the catalog tool `edit`, which takes `path`, `old`, and `new`. For a Claude model it renders `edit` out and lists a model-facing tool `str_replace` with the wire name `str_replace_based_edit_tool` and the parameters that model was trained on. For an OpenAI model it lists `apply_patch`, with one parameter that holds a diff. Every other model sees `edit` as it is, which is the default. A model-facing tool that changes files says so with `ToolInfo::changes_files()`, because the Host does not copy that flag from the catalog.
+For example, a Pack `acme/fs` lists the catalog tool `edit`, which takes `path`, `old`, and `new`. For a Claude model it renders `edit` out and lists a model-facing tool `str_replace` with the wire name `str_replace_based_edit_tool` and the parameters that model was trained on. For an OpenAI model it lists `apply_patch`, with one parameter that holds a diff. Every other model sees `edit` as it is, which is the default. A model-facing tool that changes files says so with `ToolInfo::with_changes_files(true)`, because the Host does not copy that flag from the catalog.
 
 ```rust
 fn render(&self, cx: &RenderContext<'_>, offered: Vec<ToolInfo>) -> Result<Vec<ToolInfo>, Refusal> {
-    // `serde_json` is the Plugin's own JSON library; the SDK has none.
     let model = serde_json::from_str::<serde_json::Value>(cx.model).unwrap_or_default();
     if !model["name"].as_str().unwrap_or_default().contains("claude") {
         return Ok(offered);
     }
     let mut shown: Vec<ToolInfo> = offered.into_iter().filter(|tool| tool.name != "edit").collect();
     shown.push(
-        ToolInfo::new("str_replace", "Replace one exact string in a file.", STR_REPLACE_SCHEMA)
-            .wire_name("str_replace_based_edit_tool")
-            .changes_files(),
+        ToolInfo::new("str_replace", "Replace one exact string in a file.", str_replace_schema())
+            .with_wire_name("str_replace_based_edit_tool")
+            .with_changes_files(true),
     );
     Ok(shown)
 }
 ```
 
-`STR_REPLACE_SCHEMA` stands for the JSON text of that tool's parameters. A prompt names catalog ids only, and its prose describes a tool by what it does and not by the name a model sees. A prompt that offers a Pack trusts that Pack's render to choose the model-facing tools, so a Plugin that needs a prompt to offer reading without editing inserts two Packs.
+`str_replace_schema()` returns the `serde_json::Value` object for that tool's input schema. A prompt names catalog ids only, and its prose describes a tool by what it does and not by the name a model sees. A prompt that offers a Pack trusts that Pack's render to choose the model-facing tools, so a Plugin that needs a prompt to offer reading without editing inserts two Packs.
 
 ### Testing
 
@@ -171,7 +171,7 @@ let shown = pack.render("entry-1", r#"{"name":"claude-x"}"#, pack.tools()).unwra
 assert_eq!(shown[0].wire_name.as_deref(), Some("str_replace_based_edit_tool"));
 ```
 
-It checks each listed tool as the Harness does, and then the render as a whole: a catalog tool must keep its offered `parameters`, a tool of the instance the section did not offer in this set may not be listed, and no two tools may show one wire name. A broken rule is a `Failure::Rejected` whose text names the tool. The fake Host compares `parameters` as text, which is stricter than the Harness, which compares the JSON they hold. A render that lists the offered `ToolInfo` with another wire name or description passes both. A model-facing tool that a render listed is then called with `PackRun::call` under the name it was listed under, as a model calls it.
+It checks each listed tool as the Harness does, and then the render as a whole: a catalog tool must keep its offered `input_schema` (compared as JSON values, matching the Harness), a tool of the instance the section did not offer in this set may not be listed, and no two tools may show one wire name. A broken rule is a `Failure::Rejected` whose text names the tool. A render that lists the offered `ToolInfo` with another wire name, description, or metadata passes. A model-facing tool that a render listed is then called with `PackRun::call` under the name it was listed under, as a model calls it.
 
 ### Linked and library builds of one Plugin
 
@@ -183,7 +183,7 @@ Include `runvil_plugin.h` and define `RvStatus runvil_plugin(RvCall *call)`. The
 
 ## Versions
 
-The contract's version is `RV_API_MAJOR`.`RV_API_MINOR`, and `runvil-plugin-sys` has the same version number. While the major version is 0, each version is its own contract, so a Plugin built for 0.8 loads only in a Host that speaks exactly 0.8. From 1.0, minor versions only add, and a Plugin built for 1.n loads in any Host that speaks 1.n or later.
+The contract's version is `RV_API_MAJOR`.`RV_API_MINOR`, and `runvil-plugin-sys` has the same version number. While the major version is 0, each version is its own contract, so a Plugin built for 0.9 loads only in a Host that speaks exactly 0.9. From 1.0, minor versions only add, and a Plugin built for 1.n loads in any Host that speaks 1.n or later.
 
 Cargo allows one package per `links` value in a build, and `runvil-plugin-sys` sets `links = "runvil_plugin"`, so a Host can never link two versions of the contract into one binary.
 
@@ -198,6 +198,7 @@ Cargo allows one package per `links` value in a build, and `runvil-plugin-sys` s
 |---|---|
 | Regenerate the header after editing `crates/runvil-plugin-sys/src/lib.rs` | `cargo xtask header` |
 | Check the header is current | `cargo xtask header --check` (also part of `cargo test`) |
+| Sync `tool_info.rs` from sibling `gateway-client` | `cargo xtask sync-tool-info` (`--check` to verify) |
 | Test, including the C and C++ layout check | `cargo test --workspace --all-features` |
 | Lint | `cargo clippy --workspace --all-targets --all-features` |
 

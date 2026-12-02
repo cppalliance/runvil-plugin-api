@@ -215,7 +215,9 @@ mod tests {
         Stat, ToolCall, ToolError, ToolErrorKind, ToolInfo, ToolOutput, next_step,
     };
 
-    const SCHEMA: &str = r#"{"type":"object","properties":{}}"#;
+    fn schema() -> serde_json::Value {
+        serde_json::json!({"type": "object", "properties": {}})
+    }
 
     /// The tools that read, each named for what it does with the path in
     /// its arguments.
@@ -270,9 +272,9 @@ mod tests {
 
     impl Pack for Tools {
         fn tools(&self) -> Vec<ToolInfo> {
-            let reads = READS.map(|name| ToolInfo::new(name, "A tool.", SCHEMA));
-            let changes =
-                CHANGES.map(|name| ToolInfo::new(name, "A tool.", SCHEMA).changes_files());
+            let reads = READS.map(|name| ToolInfo::new(name, "A tool.", schema()));
+            let changes = CHANGES
+                .map(|name| ToolInfo::new(name, "A tool.", schema()).with_changes_files(true));
             reads.into_iter().chain(changes).collect()
         }
 

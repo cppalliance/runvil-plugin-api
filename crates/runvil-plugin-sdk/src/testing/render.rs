@@ -7,8 +7,7 @@ use std::ffi::c_void;
 use std::{mem, ptr};
 
 use runvil_plugin_sys::{
-    RV_ERR_UNSUPPORTED, RV_PACK_RENDER, RV_TOOL_CHANGES_FILES, RvPackRenderArgs, RvStatus, RvStr,
-    RvToolInfo,
+    RV_ERR_UNSUPPORTED, RV_PACK_RENDER, RvPackRenderArgs, RvStatus, RvStr, RvToolInfo,
 };
 
 use super::json;
@@ -17,12 +16,6 @@ use super::session::{self, PACK_RENDER, Verb};
 use super::{Failure, PackRun};
 use crate::ToolInfo;
 use crate::entry::{rv_str, size_field};
-
-/// The empty string, which lets the Host derive a tool's wire name.
-const EMPTY: RvStr = RvStr {
-    ptr: ptr::null(),
-    len: 0,
-};
 
 /// Records the Plugin's refusal to render.
 ///
@@ -63,10 +56,9 @@ impl PackRun<'_> {
     /// `RV_PACK_NEW` is, and then the render is checked as a whole:
     ///
     /// - A tool listed under the name of an offered tool keeps the offered
-    ///   `parameters`. This fake Host compares the two texts byte for
-    ///   byte, which is stricter than the Harness, which compares the JSON
-    ///   they hold. A render that lists the offered `ToolInfo` with another
-    ///   wire name or description passes both.
+    ///   `input_schema`, compared as JSON values, as the Harness compares
+    ///   them. A render that lists the offered `ToolInfo` with another
+    ///   wire name, description, or metadata passes.
     /// - A tool listed under the name of a tool of this instance that the
     ///   section did not offer fails.
     /// - Any other name is a model-facing tool, and passes. A test may then
@@ -100,7 +92,21 @@ impl PackRun<'_> {
                 tool.name
             );
         }
-        let infos: Vec<RvToolInfo> = offered.iter().map(raw_info).collect();
+        let mut jsons = Vec::with_capacity(offered.len());
+        for tool in offered {
+            let Ok(json) = serde_json::to_string(tool) else {
+                panic!("offered ToolInfo failed to serialize: {}", tool.name);
+            };
+            jsons.push(json);
+        }
+        let infos: Vec<RvToolInfo> = jsons
+            .iter()
+            .map(|json| RvToolInfo {
+                size: size_field::<RvToolInfo>(),
+                reserved: 0,
+                json: rv_str(json),
+            })
+            .collect();
         let mut call = self.new_call(RV_PACK_RENDER);
         let (status, mut session) = session::open(Verb::PackRender, |ctx| {
             let args = RvPackRenderArgs {
@@ -120,8 +126,8 @@ impl PackRun<'_> {
             };
             call.args = (&raw const args).cast();
             // SAFETY: `load_entry`'s caller guaranteed `entry` follows the
-            // contract, and `call`, `args`, and the tools `args` names are
-            // live structs that nothing else uses.
+            // contract, and `call`, `args`, `infos`, and `jsons` are live
+            // values that nothing else uses.
             unsafe { (self.loaded.entry)(&raw mut call) }
         });
         if status == RV_ERR_UNSUPPORTED && session.refusal.is_none() && session.misuse.is_none() {
@@ -141,7 +147,7 @@ impl PackRun<'_> {
         let mut shown: Vec<(String, &str)> = Vec::new();
         for tool in listed {
             if let Some(held) = offered.iter().find(|held| held.name == tool.name) {
-                if held.parameters != tool.parameters {
+                if held.input_schema != tool.input_schema {
                     return Err(Failure::Rejected(format!(
                         "the render listed the catalog tool {} with other parameters than the \
                          section offered; a catalog tool keeps its parameters, so list other \
@@ -177,22 +183,6 @@ impl PackRun<'_> {
     }
 }
 
-/// `tool` in the form the contract lends an offered tool.
-fn raw_info(tool: &ToolInfo) -> RvToolInfo {
-    RvToolInfo {
-        size: size_field::<RvToolInfo>(),
-        flags: if tool.changes_files {
-            RV_TOOL_CHANGES_FILES
-        } else {
-            0
-        },
-        name: rv_str(&tool.name),
-        wire_name: tool.wire_name.as_deref().map_or(EMPTY, rv_str),
-        description: rv_str(&tool.description),
-        parameters: rv_str(&tool.parameters),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     //! A render through the SDK's entry point and the fake Host: a Pack
@@ -200,6 +190,7 @@ mod tests {
     //! refuses, and one for each rule a render can break.
 
     use runvil_plugin_sys::{RV_ERR_UNSUPPORTED, RV_PACK_RENDER, RvCall, RvStatus};
+    use serde_json::{Value, json};
 
     use crate::entry::entry;
     use crate::testing::{self, Failure};
@@ -208,16 +199,22 @@ mod tests {
         ToolOutput,
     };
 
-    const SCHEMA: &str = r#"{"type":"object","properties":{}}"#;
-    const OTHER_SCHEMA: &str = r#"{"type":"object","properties":{"path":{"type":"string"}}}"#;
     const ENTRY: &str = "entry-1";
     const MODEL: &str = r#"{"name":"m","thinking":"never"}"#;
+
+    fn schema() -> Value {
+        json!({"type": "object", "properties": {}})
+    }
+
+    fn other_schema() -> Value {
+        json!({"type": "object", "properties": {"path": {"type": "string"}}})
+    }
 
     /// The tools every Pack of [`Renderer`] adds: a read and a change.
     fn catalog() -> Vec<ToolInfo> {
         vec![
-            ToolInfo::new("first", "The first tool.", SCHEMA).wire_name("First"),
-            ToolInfo::new("second", "The second tool.", SCHEMA).changes_files(),
+            ToolInfo::new("first", "The first tool.", schema()).with_wire_name("First"),
+            ToolInfo::new("second", "The second tool.", schema()).with_changes_files(true),
         ]
     }
 
@@ -249,7 +246,7 @@ mod tests {
         /// Lists two tools whose default wire names differ only where one
         /// name has a `.` and the other a `_`.
         Dotted,
-        /// Lists `first` with its parameters spaced out, the same JSON.
+        /// Lists `first` with its schema parsed from differently spaced JSON.
         Respaced,
     }
 
@@ -336,49 +333,48 @@ mod tests {
                     let mut shown: Vec<ToolInfo> = offered
                         .into_iter()
                         .filter(|tool| tool.name != "second")
-                        .map(|tool| tool.wire_name("Look"))
+                        .map(|tool| tool.with_wire_name("Look"))
                         .collect();
                     shown.push(
                         ToolInfo::new(
                             "lite",
                             format!("{} saw {}", cx.entry, cx.model),
-                            OTHER_SCHEMA,
+                            other_schema(),
                         )
-                        .changes_files(),
+                        .with_changes_files(true),
                     );
                     Ok(shown)
                 }
                 Mode::Refuses => Err(Refusal::new("no tools for this model")),
                 Mode::Panics => panic!("boom"),
                 Mode::ChangesParameters => Ok(first()
-                    .map(|mut tool| {
-                        tool.parameters = OTHER_SCHEMA.to_owned();
-                        tool
-                    })
+                    .map(|tool| tool.with_input_schema(other_schema()))
                     .into_iter()
                     .collect()),
                 Mode::ListsUnoffered => Ok(vec![catalog().remove(1)]),
                 Mode::Repeats => Ok(first().into_iter().chain(first()).collect()),
                 Mode::SharesWireName => Ok(vec![
-                    ToolInfo::new("one", "One.", SCHEMA).wire_name("Same"),
-                    ToolInfo::new("two", "Two.", SCHEMA).wire_name("Same"),
+                    ToolInfo::new("one", "One.", schema()).with_wire_name("Same"),
+                    ToolInfo::new("two", "Two.", schema()).with_wire_name("Same"),
                 ]),
                 Mode::ClashesWithDefault => Ok(vec![
-                    ToolInfo::new("copy", "A copy.", SCHEMA).wire_name("clashes_other"),
-                    ToolInfo::new("other", "Another.", SCHEMA),
+                    ToolInfo::new("copy", "A copy.", schema()).with_wire_name("clashes_other"),
+                    ToolInfo::new("other", "Another.", schema()),
                 ]),
-                Mode::BadName => Ok(vec![ToolInfo::new("Not A Segment", "A tool.", SCHEMA)]),
+                Mode::BadName => Ok(vec![ToolInfo::new("Not A Segment", "A tool.", schema())]),
                 Mode::Dotted => Ok(vec![
-                    ToolInfo::new("a.b", "Dotted.", SCHEMA),
-                    ToolInfo::new("a_b", "Underscored.", SCHEMA),
+                    ToolInfo::new("a.b", "Dotted.", schema()),
+                    ToolInfo::new("a_b", "Underscored.", schema()),
                 ]),
-                Mode::Respaced => Ok(first()
-                    .map(|mut tool| {
-                        tool.parameters = SCHEMA.replace(':', ": ");
-                        tool
-                    })
-                    .into_iter()
-                    .collect()),
+                Mode::Respaced => {
+                    let reparsed: Value =
+                        serde_json::from_str(r#"{ "properties" : { } , "type" : "object" }"#)
+                            .unwrap();
+                    Ok(first()
+                        .map(|tool| tool.with_input_schema(reparsed))
+                        .into_iter()
+                        .collect())
+                }
             }
         }
     }
@@ -408,7 +404,7 @@ mod tests {
         assert_eq!(
             render("acme/inherits", &backwards),
             Ok(backwards),
-            "the default keeps every tool, its order, and its text"
+            "the default keeps every tool, its order, and its schema"
         );
         assert_eq!(render("acme/inherits", &[]), Ok(Vec::new()));
     }
@@ -438,8 +434,9 @@ mod tests {
         assert_eq!(
             shown,
             [
-                ToolInfo::new("first", "The first tool.", SCHEMA).wire_name("Look"),
-                ToolInfo::new("lite", format!("{ENTRY} saw {MODEL}"), OTHER_SCHEMA).changes_files(),
+                ToolInfo::new("first", "The first tool.", schema()).with_wire_name("Look"),
+                ToolInfo::new("lite", format!("{ENTRY} saw {MODEL}"), other_schema())
+                    .with_changes_files(true),
             ]
         );
     }
@@ -534,13 +531,10 @@ mod tests {
     }
 
     #[test]
-    fn parameters_that_differ_only_in_spacing_fail_because_the_text_is_compared() {
-        let Err(Failure::Rejected(reason)) = render("acme/spaced", &catalog()) else {
-            panic!("the render should be rejected");
-        };
-        assert!(
-            reason.contains("the catalog tool first with other parameters"),
-            "{reason}"
+    fn parameters_that_differ_only_in_spacing_pass_because_json_values_are_compared() {
+        assert_eq!(
+            render("acme/spaced", &catalog()),
+            Ok(catalog()[..1].to_vec())
         );
     }
 
@@ -588,7 +582,11 @@ mod tests {
     fn offering_a_tool_the_instance_never_added_is_the_tests_own_fault() {
         let loaded = testing::load::<Renderer>().unwrap();
         let run = loaded.new_pack("acme/plain").unwrap();
-        let _shown = run.render(ENTRY, MODEL, &[ToolInfo::new("ghost", "A ghost.", SCHEMA)]);
+        let _shown = run.render(
+            ENTRY,
+            MODEL,
+            &[ToolInfo::new("ghost", "A ghost.", schema())],
+        );
     }
 
     #[test]
