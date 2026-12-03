@@ -29,6 +29,14 @@ extern "C" std::size_t rv_cpp_offset_of_tool_call_model(void) {
     return offsetof(RvToolCallArgs, model);
 }
 
+extern "C" std::size_t rv_cpp_size_of_lua(void) {
+    return sizeof(RvLua);
+}
+
+extern "C" std::size_t rv_cpp_size_of_pack_open_args(void) {
+    return sizeof(RvPackOpenArgs);
+}
+
 extern "C" RvEntry rv_cpp_entry(void) {
     return &runvil_plugin;
 }
