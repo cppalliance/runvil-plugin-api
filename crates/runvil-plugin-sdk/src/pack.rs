@@ -172,7 +172,9 @@ pub trait Pack: Send + Sync + 'static {
     ///
     /// Every field set on `env` (the Pack's prelude environment table)
     /// becomes a global in the section VM once this method and any
-    /// [`PackInfo::lua_prelude`] finish. The default does nothing.
+    /// [`PackInfo::lua_prelude`] finish. The default returns
+    /// `RV_ERR_UNSUPPORTED`, which tells the Host the Pack has no native
+    /// prelude.
     ///
     /// # Errors
     /// Returns a [`LuaError`] when a Lua operation fails or the prelude
@@ -184,7 +186,10 @@ pub trait Pack: Send + Sync + 'static {
         pack_id: &str,
     ) -> Result<(), LuaError> {
         let _ = (lua, env, pack_id);
-        Ok(())
+        Err(LuaError::from_status(
+            runvil_plugin_sys::RV_ERR_UNSUPPORTED,
+            "",
+        ))
     }
 }
 
