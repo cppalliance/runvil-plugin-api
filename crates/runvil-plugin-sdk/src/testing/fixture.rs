@@ -236,6 +236,10 @@ unsafe fn load_verb(call: *mut RvCall, args: &RvLoadArgs, breach: Breach) -> RvS
                 "A fixture Pack",
                 "two\nlines",
             ),
+            lua_prelude: RvStr {
+                ptr: ptr::null(),
+                len: 0,
+            },
         };
         (args.insert_pack)(args.ctx, &raw const pack);
         if breach == Breach::PackTwice {

@@ -6,7 +6,7 @@ use std::panic;
 
 use runvil_plugin_sys::{
     RV_API_MAJOR, RV_API_MINOR, RV_ERR_MISUSE, RV_ERR_UNSUPPORTED, RV_OK, RvCall, RvHost,
-    RvLoadArgs, RvPackInfo, RvPluginInfo, RvStatus,
+    RvLoadArgs, RvPackInfo, RvPluginInfo, RvStatus, RvStr,
 };
 
 use super::{args, contain, panic_message, refuse, rv_str, size_field};
@@ -93,6 +93,10 @@ unsafe fn describe<P: Plugin>(args: &RvLoadArgs) -> RvStatus {
             reserved: 0,
             name: rv_str(pack.name),
             description: rv_str(pack.description),
+            lua_prelude: RvStr {
+                ptr: core::ptr::null(),
+                len: 0,
+            },
         };
         // SAFETY: as above.
         let status = unsafe { (args.insert_pack)(args.ctx, &raw const info) };

@@ -53,6 +53,10 @@
 //!   instance of a Pack the tools a section offered from it and the model
 //!   that will read them, and lists the tools the model is shown, with
 //!   `add_tool`.
+//! - [`RV_PACK_OPEN`] (8), with an [`RvPackOpenArgs`]: runs one Pack
+//!   instance's native prelude in a section VM, setting globals on the
+//!   prelude environment `env` through the [`RvLua`] table. A Pack with no
+//!   native prelude answers [`RV_ERR_UNSUPPORTED`].
 //!
 //! A Plugin answers a verb it does not know with [`RV_ERR_UNSUPPORTED`].
 //! [`RV_PLUGIN_UNLOAD`], [`RV_PACK_DELETE`], and [`RV_TOOL_CANCEL`] return
@@ -60,10 +64,19 @@
 //!
 //! # Packs
 //!
-//! - A Plugin inserts each of its Packs once, while it loads. The Host
+//! - A Plugin inserts each of its Packs once, while it loads, with an
+//!   [`RvPackInfo`] that names the Pack, describes it, and optionally
+//!   supplies `lua_prelude`, Lua source run in each section VM of a prompt
+//!   that declares the Pack. The Host
 //!   makes one instance of a Pack for each run that holds the Pack, with
 //!   [`RV_PACK_NEW`], and frees the instance with [`RV_PACK_DELETE`] when
 //!   the run ends.
+//! - For each section VM of a prompt that declares a Pack under `uses:`,
+//!   the Host sends [`RV_PACK_OPEN`] to the run's instance of the Pack,
+//!   passing the Pack's prelude environment `env` and the [`RvLua`] table.
+//!   When the Pack also has a `lua_prelude`, that Lua chunk runs after
+//!   [`RV_PACK_OPEN`] in the same environment. Every field set on `env`
+//!   becomes a global in the section VM once both finish.
 //! - An instance's catalog tools are the ones it adds during
 //!   [`RV_PACK_NEW`], and they stay fixed for the run. A render may list
 //!   other tools for a model, as the section on renders says. The Host
@@ -305,23 +318,27 @@
 //! - A waker belongs to the Host, with what its `ctx` points at. The
 //!   Plugin copies the [`RvWaker`] it keeps and frees nothing of it.
 //!
-//! # Reserved numbers
-//!
-//! Verb 8 and status codes 1 to 3 are reserved for later versions, so
-//! those numbers never get another meaning. This version declares no
-//! constant for them, sends no such verb, and returns none of those codes.
-//!
 //! # Status codes
 //!
 //! - [`RV_OK`] (0) is success.
-//! - Codes 1 to 3 are reserved.
+//! - [`RV_ERR_LUA`] (1) means Lua raised an error, which the call now
+//!   holds. `clear_error` in [`RvLua`] catches it; returning the status
+//!   from a Pack callback raises it unchanged.
+//! - [`RV_ERR_FATAL`] (2) means the VM reached its memory limit or the
+//!   run was canceled. It cannot be cleared, every later [`RvLua`] call
+//!   with the same context returns it, and the Engine raises it when the
+//!   Pack callback returns.
+//! - [`RV_ERR_TYPE`] (3) means a value had the wrong [`RvKind`] for an
+//!   [`RvLua`] call; nothing was raised in Lua.
 //! - [`RV_ERR_MISUSE`] (4) means the caller broke the contract.
 //! - [`RV_ERR_REFUSED`] (5) means the Plugin declined: to load, to make a
-//!   Pack instance, or to render a Pack's tools.
+//!   Pack instance, to render a Pack's tools, or to open a Pack's native
+//!   prelude.
 //! - [`RV_ERR_UNSUPPORTED`] (6) means the Plugin cannot answer the call: it
-//!   does not know the verb, does not render for [`RV_PACK_RENDER`], the
-//!   Host reports a version the Plugin was not built for, or a struct's
-//!   `size` is smaller than the Plugin expects.
+//!   does not know the verb, does not render for [`RV_PACK_RENDER`], has
+//!   no native prelude for [`RV_PACK_OPEN`], the Host reports a version
+//!   the Plugin was not built for, or a struct's `size` is smaller than
+//!   the Plugin expects.
 //! - [`RV_PENDING`] (7) means a tool call is parked: the Host sends its
 //!   next step after the Plugin wakes the call, or when the answer to the
 //!   step's file request is ready. Only [`RV_TOOL_CALL`] returns it.
@@ -371,14 +388,25 @@ use core::ffi::{c_char, c_void};
 pub type RvStatus = u32;
 /// Success.
 pub const RV_OK: RvStatus = 0;
+/// Lua raised an error, which the call now holds. `clear_error` in
+/// [`RvLua`] catches it; returning the status from a Pack callback raises
+/// it unchanged.
+pub const RV_ERR_LUA: RvStatus = 1;
+/// The VM reached its memory limit or the run was canceled. It cannot be
+/// cleared, every later [`RvLua`] call with the same context returns it,
+/// and the Engine raises it when the Pack callback returns.
+pub const RV_ERR_FATAL: RvStatus = 2;
+/// A value had the wrong [`RvKind`] for an [`RvLua`] call; nothing was
+/// raised in Lua.
+pub const RV_ERR_TYPE: RvStatus = 3;
 /// The caller broke the contract.
 pub const RV_ERR_MISUSE: RvStatus = 4;
-/// The Plugin declined to load, to make a Pack instance, or to render a
-/// Pack's tools; `refuse` returns it.
+/// The Plugin declined to load, to make a Pack instance, to render a
+/// Pack's tools, or to open a Pack's native prelude; `refuse` returns it.
 pub const RV_ERR_REFUSED: RvStatus = 5;
-/// The Plugin cannot answer the call: it does not know the verb, it was
-/// not built for the Host's version, or a struct is shorter than it
-/// expects.
+/// The Plugin cannot answer the call: it does not know the verb, it has
+/// no native prelude for [`RV_PACK_OPEN`], it was not built for the Host's
+/// version, or a struct is shorter than it expects.
 pub const RV_ERR_UNSUPPORTED: RvStatus = 6;
 /// The tool call is parked. The Host sends its next step after the
 /// Plugin wakes the call, or, when the step made a file request, when
@@ -409,6 +437,8 @@ pub const RV_TOOL_CANCEL: RvVerb = 6;
 /// Lend a Pack instance the tools a section offered from it and the model
 /// that will read them, and list the tools the model is shown.
 pub const RV_PACK_RENDER: RvVerb = 7;
+/// Run a Pack instance's native prelude in a section VM.
+pub const RV_PACK_OPEN: RvVerb = 8;
 
 /// How a tool call ended, in an [`RvToolResult`]. A fixed-width integer,
 /// as [`RvVerb`] is.
@@ -477,10 +507,36 @@ pub const RV_CALLER_MODEL: RvCaller = 0;
 /// A section's Lua script called the tool, with `tools.call`.
 pub const RV_CALLER_SCRIPT: RvCaller = 1;
 
+/// The kind of a Lua value in an [`RvValue`]. A fixed-width integer, as
+/// [`RvVerb`] is.
+pub type RvKind = u32;
+/// `nil`.
+pub const RV_NIL: RvKind = 0;
+/// A boolean: `0` for `false` and `1` for `true` in `payload`.
+pub const RV_BOOLEAN: RvKind = 1;
+/// A 64-bit signed integer (`payload as i64`).
+pub const RV_INTEGER: RvKind = 2;
+/// A 64-bit IEEE-754 float (`f64::from_bits(payload)`).
+pub const RV_NUMBER: RvKind = 3;
+/// `json.null`.
+pub const RV_NULL: RvKind = 4;
+/// A light userdata pointer (`payload as usize as *mut c_void`).
+pub const RV_LIGHTUSERDATA: RvKind = 5;
+/// A Lua string handle.
+pub const RV_STRING: RvKind = 6;
+/// A Lua table handle.
+pub const RV_TABLE: RvKind = 7;
+/// A Lua function handle.
+pub const RV_FUNCTION: RvKind = 8;
+/// A Lua userdata handle.
+pub const RV_USERDATA: RvKind = 9;
+/// A coroutine or any other Lua value handle: pass it on, never inspect it.
+pub const RV_OPAQUE: RvKind = 10;
+
 /// The contract's major version, which [`RvHost`] reports.
 pub const RV_API_MAJOR: u32 = 0;
 /// The contract's minor version, which [`RvHost`] reports.
-pub const RV_API_MINOR: u32 = 9;
+pub const RV_API_MINOR: u32 = 10;
 
 /// The most bytes in a name segment, a version, or a wire name.
 pub const RV_MAX_NAME: usize = 64;
@@ -488,7 +544,7 @@ pub const RV_MAX_NAME: usize = 64;
 pub const RV_MAX_LINE: usize = 1024;
 /// The most bytes in a path a file function takes.
 pub const RV_MAX_PATH: usize = 4096;
-/// The most bytes in a tool's description.
+/// The most bytes in a tool's description, or in a Pack's `lua_prelude`.
 pub const RV_MAX_TOOL_TEXT: usize = 65536;
 /// The most bytes in the JSON text of an [`RvToolInfo`].
 pub const RV_MAX_TOOL_JSON: usize = 262_144;
@@ -496,6 +552,12 @@ pub const RV_MAX_TOOL_JSON: usize = 262_144;
 pub const RV_MAX_RESULT: usize = 16_777_216;
 /// The most bytes `file_write` or `file_append` takes in one request.
 pub const RV_MAX_WRITE: usize = 16_777_216;
+/// The most [`RvValue`] items one [`RvLua`] call passes or returns.
+pub const RV_MAX_VALUES: usize = 255;
+/// The most Lua values one userdata instance holds.
+pub const RV_MAX_USER_VALUES: u32 = 4;
+/// `new_table` flag: mark the new table as a list, as `json.array()` does.
+pub const RV_TABLE_LIST: u32 = 1;
 
 /// A UTF-8 string that is not NUL-terminated.
 #[repr(C)]
@@ -617,6 +679,10 @@ pub struct RvPackInfo {
     /// One line saying what the Pack offers: at most [`RV_MAX_LINE`] bytes
     /// with no control characters. It may be empty.
     pub description: RvStr,
+    /// Optional Lua source run after [`RV_PACK_OPEN`] in the Pack's
+    /// prelude environment, at most [`RV_MAX_TOOL_TEXT`] bytes of UTF-8.
+    /// Empty (`{NULL, 0}`) when the Pack has no Lua prelude.
+    pub lua_prelude: RvStr,
 }
 
 /// What a Pack instance tells `add_tool` about one of its tools, and what
@@ -867,6 +933,408 @@ pub struct RvToolCallArgs {
     pub model: RvStr,
 }
 
+/// One Lua value. Scalars (`nil`, booleans, integers, floats, `json.null`,
+/// and light userdata) travel in `payload`. Strings, tables, functions,
+/// userdata, and opaque values are handles in `payload` that only the
+/// Engine creates, valid until the call returns or `release_to` releases
+/// them.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RvValue {
+    /// One of the `RV_` kind constants.
+    pub kind: RvKind,
+    /// Zero.
+    pub reserved: u32,
+    /// The scalar bits (`0`/`1` for [`RV_BOOLEAN`], `i64 as u64` for
+    /// [`RV_INTEGER`], `f64::to_bits` for [`RV_NUMBER`], pointer address
+    /// for [`RV_LIGHTUSERDATA`], `0` for [`RV_NIL`] and [`RV_NULL`]), or
+    /// the Engine-issued handle for [`RV_STRING`] through [`RV_OPAQUE`].
+    pub payload: u64,
+}
+
+/// One active Pack Lua call: one [`RV_PACK_OPEN`] call, or one call of an
+/// [`RvFunction`]. Valid only while that call runs, on its own thread, and
+/// only as the innermost active call on that thread.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RvCx {
+    /// The Engine's call token.
+    pub bits: u64,
+}
+
+/// A position in a call's handle arena, returned by `mark` and passed to
+/// `release_to`.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RvMark {
+    /// The Engine's arena mark token.
+    pub bits: u64,
+}
+
+/// A table walk owned by one call, returned by `iter_begin` and stepped by
+/// `iter_next`.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RvIter {
+    /// The Engine's iterator token.
+    pub bits: u64,
+}
+
+/// Describes a Pack function passed to `new_function`. The Engine copies
+/// the name, so the struct need not outlive `new_function`.
+#[repr(C)]
+#[derive(Debug)]
+pub struct RvFunctionInfo {
+    /// The size of this struct in bytes: `sizeof(RvFunctionInfo)`.
+    pub size: u32,
+    /// Zero.
+    pub reserved: u32,
+    /// The function's name, such as `url.parse`, for error messages: at
+    /// most [`RV_MAX_LINE`] bytes of UTF-8.
+    pub name: RvStr,
+    /// The callback invoked when Lua calls the function.
+    pub call: unsafe extern "C" fn(
+        cx: RvCx,
+        lua: *const RvLua,
+        data: *mut c_void,
+        args: *const RvValue,
+        nargs: usize,
+    ) -> RvStatus,
+    /// Optional destructor for `data`; `None` (NULL in C) when `data`
+    /// needs no freeing.
+    pub drop_fn: Option<unsafe extern "C" fn(data: *mut c_void)>,
+}
+
+/// One method of an [`RvUserdataType`], called from Lua as `u:name(...)`.
+#[repr(C)]
+#[derive(Debug)]
+pub struct RvMethod {
+    /// The method's name, at most [`RV_MAX_NAME`] bytes of UTF-8.
+    pub name: RvStr,
+    /// The callback; `data` is the instance's data and `args[0]` is the
+    /// instance.
+    pub call: unsafe extern "C" fn(
+        cx: RvCx,
+        lua: *const RvLua,
+        data: *mut c_void,
+        args: *const RvValue,
+        nargs: usize,
+    ) -> RvStatus,
+}
+
+/// Describes a userdata type passed to `new_userdata`. The [`RvUserdataType`]
+/// struct and its `methods` slice must stay valid for the life of the
+/// Plugin. The Engine builds one protected metatable per type and VM:
+/// `getmetatable` returns the type `name`, `__gc` calls `drop_fn`, and the
+/// Pack never sees the metatable. Before every callback below, the Engine
+/// checks that the receiver operand is an instance of this exact type and
+/// raises otherwise, so `data` always belongs to this type.
+#[repr(C)]
+#[derive(Debug)]
+pub struct RvUserdataType {
+    /// The size of this struct in bytes: `sizeof(RvUserdataType)`.
+    pub size: u32,
+    /// How many Lua values each instance holds: 0 to
+    /// [`RV_MAX_USER_VALUES`].
+    pub user_values: u32,
+    /// The type's name, such as `url.Url`, at most [`RV_MAX_NAME`] bytes
+    /// of UTF-8.
+    pub name: RvStr,
+    /// The first of `method_count` methods, or NULL when `method_count` is
+    /// zero.
+    pub methods: *const RvMethod,
+    /// How many methods `methods` points at.
+    pub method_count: usize,
+    /// Optional `__index` fallback when `u.key` is not among `methods`;
+    /// receives `(u, key)`.
+    pub index: Option<
+        unsafe extern "C" fn(
+            cx: RvCx,
+            lua: *const RvLua,
+            data: *mut c_void,
+            args: *const RvValue,
+            nargs: usize,
+        ) -> RvStatus,
+    >,
+    /// Optional `__newindex` for `u.key = v`; receives `(u, key, v)`.
+    /// When `None`, assigning a field raises.
+    pub newindex: Option<
+        unsafe extern "C" fn(
+            cx: RvCx,
+            lua: *const RvLua,
+            data: *mut c_void,
+            args: *const RvValue,
+            nargs: usize,
+        ) -> RvStatus,
+    >,
+    /// Optional `__tostring`. When `None`, `tostring(u)` returns the type
+    /// `name`, never a memory address.
+    pub tostring: Option<
+        unsafe extern "C" fn(
+            cx: RvCx,
+            lua: *const RvLua,
+            data: *mut c_void,
+            args: *const RvValue,
+            nargs: usize,
+        ) -> RvStatus,
+    >,
+    /// Optional `__eq` for `u == v` when both operands are userdata of
+    /// this type. When `None`, userdata compare by identity.
+    pub eq: Option<
+        unsafe extern "C" fn(
+            cx: RvCx,
+            lua: *const RvLua,
+            data: *mut c_void,
+            args: *const RvValue,
+            nargs: usize,
+        ) -> RvStatus,
+    >,
+    /// Optional `__lt` for `u < v`.
+    pub lt: Option<
+        unsafe extern "C" fn(
+            cx: RvCx,
+            lua: *const RvLua,
+            data: *mut c_void,
+            args: *const RvValue,
+            nargs: usize,
+        ) -> RvStatus,
+    >,
+    /// Optional `__le` for `u <= v`.
+    pub le: Option<
+        unsafe extern "C" fn(
+            cx: RvCx,
+            lua: *const RvLua,
+            data: *mut c_void,
+            args: *const RvValue,
+            nargs: usize,
+        ) -> RvStatus,
+    >,
+    /// Optional `__len` for `#u`.
+    pub len: Option<
+        unsafe extern "C" fn(
+            cx: RvCx,
+            lua: *const RvLua,
+            data: *mut c_void,
+            args: *const RvValue,
+            nargs: usize,
+        ) -> RvStatus,
+    >,
+    /// Optional `__call` for `u(...)`; `args[0]` is `u`.
+    pub call: Option<
+        unsafe extern "C" fn(
+            cx: RvCx,
+            lua: *const RvLua,
+            data: *mut c_void,
+            args: *const RvValue,
+            nargs: usize,
+        ) -> RvStatus,
+    >,
+    /// Frees an instance's `data` when Lua collects it or the VM closes.
+    pub drop_fn: Option<unsafe extern "C" fn(data: *mut c_void)>,
+}
+
+/// A Pack function called from Lua. `args` holds `nargs` values, valid for
+/// this call only. Results go through `return_values` on `lua`; returning
+/// without calling it returns no values. Return [`RV_OK`], or the non-OK
+/// status of an [`RvLua`] call to raise the error that call holds. It must
+/// not unwind.
+pub type RvFunction = unsafe extern "C" fn(
+    cx: RvCx,
+    lua: *const RvLua,
+    data: *mut c_void,
+    args: *const RvValue,
+    nargs: usize,
+) -> RvStatus;
+
+/// Frees Pack data attached to a function or userdata instance. It runs
+/// once, when Lua collects the owner or the VM closes, and receives no
+/// context and may not call [`RvLua`]. It must not unwind.
+pub type RvDrop = unsafe extern "C" fn(data: *mut c_void);
+
+/// The Lua API table the Host lends to [`RV_PACK_OPEN`] and to every
+/// [`RvFunction`]. The Engine implements every entry with its own `mlua`.
+#[repr(C)]
+#[derive(Debug)]
+pub struct RvLua {
+    /// The size of this struct in bytes: `sizeof(RvLua)`.
+    pub size: u32,
+    /// Zero.
+    pub reserved: u32,
+    /// Holds an author error with `message` (UTF-8, at most
+    /// [`RV_MAX_LINE`] bytes) and returns [`RV_ERR_LUA`].
+    pub raise: unsafe extern "C" fn(cx: RvCx, message: RvStr) -> RvStatus,
+    /// Reads the held error's message into `out`, valid until
+    /// `clear_error` or the end of the call.
+    pub error_message: unsafe extern "C" fn(cx: RvCx, out: *mut RvStr) -> RvStatus,
+    /// Drops a held [`RV_ERR_LUA`], [`RV_ERR_TYPE`], or [`RV_ERR_MISUSE`].
+    /// Returns [`RV_ERR_FATAL`] when a fatal error is held.
+    pub clear_error: unsafe extern "C" fn(cx: RvCx) -> RvStatus,
+    /// Returns [`RV_ERR_FATAL`] once the run is canceled.
+    pub check_cancel: unsafe extern "C" fn(cx: RvCx) -> RvStatus,
+    /// Records the current position in the call's handle arena.
+    pub mark: unsafe extern "C" fn(cx: RvCx, out: *mut RvMark) -> RvStatus,
+    /// Releases every handle created after `mark`. A released handle is
+    /// refused afterward, even if its slot is reused.
+    pub release_to: unsafe extern "C" fn(cx: RvCx, mark: RvMark) -> RvStatus,
+    /// Copies `bytes` into a new Lua string handle.
+    pub new_string: unsafe extern "C" fn(cx: RvCx, bytes: RvBytes, out: *mut RvValue) -> RvStatus,
+    /// Borrows a Lua string's bytes, valid while `string` is. [`RV_STRING`]
+    /// only: numbers are never coerced.
+    pub string_bytes:
+        unsafe extern "C" fn(cx: RvCx, string: RvValue, out: *mut RvBytes) -> RvStatus,
+    /// Creates a new Lua table; `flags` may hold [`RV_TABLE_LIST`].
+    pub new_table: unsafe extern "C" fn(
+        cx: RvCx,
+        list_hint: u32,
+        field_hint: u32,
+        flags: u32,
+        out: *mut RvValue,
+    ) -> RvStatus,
+    /// Marks `table` as a list with `json.array(t)`'s rules: a table with
+    /// any other metatable is refused.
+    pub mark_list: unsafe extern "C" fn(cx: RvCx, table: RvValue) -> RvStatus,
+    /// Writes `1` to `out` when `value` is a table with the list marker,
+    /// and `0` otherwise.
+    pub is_list: unsafe extern "C" fn(cx: RvCx, value: RvValue, out: *mut u32) -> RvStatus,
+    /// `object[key]`, running `__index` as Lua does. `object` is a table
+    /// or userdata.
+    pub get: unsafe extern "C" fn(
+        cx: RvCx,
+        object: RvValue,
+        key: RvValue,
+        out: *mut RvValue,
+    ) -> RvStatus,
+    /// `object[name]`, running `__index` as Lua does.
+    pub get_field:
+        unsafe extern "C" fn(cx: RvCx, object: RvValue, name: RvStr, out: *mut RvValue) -> RvStatus,
+    /// `table[key]` without metamethods.
+    pub raw_get:
+        unsafe extern "C" fn(cx: RvCx, table: RvValue, key: RvValue, out: *mut RvValue) -> RvStatus,
+    /// `object[key] = value`, running `__newindex` as Lua does, so `var`
+    /// validation and every read-only refusal apply.
+    pub set:
+        unsafe extern "C" fn(cx: RvCx, object: RvValue, key: RvValue, value: RvValue) -> RvStatus,
+    /// `object[name] = value`, running `__newindex` as Lua does.
+    pub set_field:
+        unsafe extern "C" fn(cx: RvCx, object: RvValue, name: RvStr, value: RvValue) -> RvStatus,
+    /// A table's border length, without `__len`, unsealing table-backed
+    /// Engine views.
+    pub raw_len: unsafe extern "C" fn(cx: RvCx, table: RvValue, out: *mut i64) -> RvStatus,
+    /// `setmetatable(table, metatable)` with Lua's protection rules,
+    /// refusing any metatable holding `__gc`, `__mode`, or `__close`.
+    pub set_metatable:
+        unsafe extern "C" fn(cx: RvCx, table: RvValue, metatable: RvValue) -> RvStatus,
+    /// `rawequal(a, b)`: identity for handles, value for scalars.
+    pub raw_equal:
+        unsafe extern "C" fn(cx: RvCx, a: RvValue, b: RvValue, out: *mut u32) -> RvStatus,
+    /// Captures a table's keys once in the Engine's deterministic `pairs`
+    /// order (unsealing table-backed Engine views).
+    pub iter_begin: unsafe extern "C" fn(cx: RvCx, table: RvValue, out: *mut RvIter) -> RvStatus,
+    /// Advances `iter` to the next live entry. At the end, writes `1` to
+    /// `done` and `nil` to `key` and `value`.
+    pub iter_next: unsafe extern "C" fn(
+        cx: RvCx,
+        iter: RvIter,
+        key: *mut RvValue,
+        value: *mut RvValue,
+        done: *mut u32,
+    ) -> RvStatus,
+    /// Creates a Lua function backed by `info->call`. Ownership of `data`
+    /// passes to the Engine on every path (freed via `info->drop_fn` on
+    /// failure or when Lua collects the function).
+    pub new_function: unsafe extern "C" fn(
+        cx: RvCx,
+        info: *const RvFunctionInfo,
+        data: *mut c_void,
+        out: *mut RvValue,
+    ) -> RvStatus,
+    /// Calls `callee(args...)`, keeping `nresults` results and filling
+    /// missing ones with `nil`. A yield inside fails as [`RV_ERR_LUA`].
+    pub call: unsafe extern "C" fn(
+        cx: RvCx,
+        callee: RvValue,
+        args: *const RvValue,
+        nargs: usize,
+        results: *mut RvValue,
+        nresults: usize,
+    ) -> RvStatus,
+    /// Sets the current [`RvFunction`]'s return values; a second call
+    /// replaces the first. Refused inside [`RV_PACK_OPEN`].
+    pub return_values:
+        unsafe extern "C" fn(cx: RvCx, values: *const RvValue, count: usize) -> RvStatus,
+    /// Creates a new userdata instance of `ty`. Ownership of `data` passes
+    /// to the Engine on every path and is freed with `ty->drop_fn`.
+    pub new_userdata: unsafe extern "C" fn(
+        cx: RvCx,
+        ty: *const RvUserdataType,
+        data: *mut c_void,
+        out: *mut RvValue,
+    ) -> RvStatus,
+    /// Reads the `data` pointer of an instance of `ty`, or returns
+    /// [`RV_ERR_TYPE`] for any other value.
+    pub userdata_data: unsafe extern "C" fn(
+        cx: RvCx,
+        value: RvValue,
+        ty: *const RvUserdataType,
+        out: *mut *mut c_void,
+    ) -> RvStatus,
+    /// Reads user value slot `index` (below `ty->user_values`) on an
+    /// instance of `ty`.
+    pub get_user_value: unsafe extern "C" fn(
+        cx: RvCx,
+        value: RvValue,
+        ty: *const RvUserdataType,
+        index: u32,
+        out: *mut RvValue,
+    ) -> RvStatus,
+    /// Writes `item` to user value slot `index` (below `ty->user_values`)
+    /// on an instance of `ty`.
+    pub set_user_value: unsafe extern "C" fn(
+        cx: RvCx,
+        value: RvValue,
+        ty: *const RvUserdataType,
+        index: u32,
+        item: RvValue,
+    ) -> RvStatus,
+    /// Parses `json` as `json.decode` does (lists marked, `null` as
+    /// `json.null`, up to 8,388,608 bytes and 127 levels), prefixing
+    /// errors with `who`.
+    pub from_json:
+        unsafe extern "C" fn(cx: RvCx, who: RvStr, json: RvStr, out: *mut RvValue) -> RvStatus,
+    /// Encodes `value` as `json.encode` does, reading through Engine views,
+    /// and returns a Lua string in `out`, prefixing errors with `who`.
+    pub to_json:
+        unsafe extern "C" fn(cx: RvCx, who: RvStr, value: RvValue, out: *mut RvValue) -> RvStatus,
+}
+
+/// The arguments of [`RV_PACK_OPEN`]: the Pack's id, its prelude
+/// environment table `env`, the [`RvLua`] call context and function table,
+/// and `refuse`.
+#[repr(C)]
+#[derive(Debug)]
+pub struct RvPackOpenArgs {
+    /// The size of this struct in bytes: `sizeof(RvPackOpenArgs)`.
+    pub size: u32,
+    /// Zero.
+    pub reserved: u32,
+    /// The Host's context for `refuse`. The Plugin never reads through it.
+    pub ctx: *mut c_void,
+    /// The [`RvLua`] context for this `open` call.
+    pub lua_cx: RvCx,
+    /// The Pack's id, the second segment of its name, such as `url`.
+    pub pack_id: RvStr,
+    /// The Pack's prelude environment table (`RV_TABLE`): every field set
+    /// on it becomes a global in the section VM once `open` and any
+    /// `lua_prelude` return.
+    pub env: RvValue,
+    /// The Engine's Lua API table, valid for the life of the process.
+    pub lua: *const RvLua,
+    /// Declines to open the prelude, at most once, with a UTF-8 reason of
+    /// at most [`RV_MAX_LINE`] bytes that a model can read; returns
+    /// [`RV_ERR_REFUSED`]. The section entry fails.
+    pub refuse: unsafe extern "C" fn(ctx: *mut c_void, reason: RvStr) -> RvStatus,
+}
+
 /// One call into a Plugin's entry point.
 #[repr(C)]
 #[derive(Debug)]
@@ -882,13 +1350,14 @@ pub struct RvCall {
     pub plugin: *mut c_void,
     /// One run's instance of a Pack: NULL going into [`RV_PACK_NEW`],
     /// which sets it, that pointer on [`RV_PACK_DELETE`],
-    /// [`RV_PACK_RENDER`], [`RV_TOOL_CALL`], and [`RV_TOOL_CANCEL`], and
-    /// NULL otherwise.
+    /// [`RV_PACK_RENDER`], [`RV_PACK_OPEN`], [`RV_TOOL_CALL`], and
+    /// [`RV_TOOL_CANCEL`], and NULL otherwise.
     pub pack_run: *mut c_void,
     /// The verb's own arguments: an [`RvLoadArgs`] for [`RV_PLUGIN_LOAD`],
     /// an [`RvPackNewArgs`] for [`RV_PACK_NEW`], an [`RvPackRenderArgs`]
-    /// for [`RV_PACK_RENDER`], an [`RvToolCallArgs`] for [`RV_TOOL_CALL`],
-    /// and NULL for every other verb.
+    /// for [`RV_PACK_RENDER`], an [`RvPackOpenArgs`] for [`RV_PACK_OPEN`],
+    /// an [`RvToolCallArgs`] for [`RV_TOOL_CALL`], and NULL for every other
+    /// verb.
     pub args: *const c_void,
     /// The state of one tool call: NULL going into the call's first
     /// [`RV_TOOL_CALL`], what the last step left on each later step and on
@@ -912,22 +1381,26 @@ mod tests {
     use core::mem::{offset_of, size_of};
 
     use super::{
-        RV_API_MAJOR, RV_API_MINOR, RV_CALLER_MODEL, RV_CALLER_SCRIPT, RV_ERR_FILE, RV_ERR_MISUSE,
-        RV_ERR_REFUSED, RV_ERR_UNSUPPORTED, RV_FILE_ERROR_ALREADY_EXISTS, RV_FILE_ERROR_CONFLICT,
-        RV_FILE_ERROR_DENIED, RV_FILE_ERROR_IO, RV_FILE_ERROR_IS_A_DIRECTORY,
-        RV_FILE_ERROR_NOT_A_DIRECTORY, RV_FILE_ERROR_NOT_EMPTY, RV_FILE_ERROR_NOT_FOUND,
-        RV_FILE_ERROR_OTHER, RV_FILE_TYPE_DIRECTORY, RV_FILE_TYPE_FILE, RV_FILE_TYPE_OTHER,
-        RV_FILE_TYPE_SYMLINK, RV_MAX_LINE, RV_MAX_NAME, RV_MAX_PATH, RV_MAX_RESULT,
-        RV_MAX_TOOL_JSON, RV_MAX_TOOL_TEXT, RV_MAX_WRITE, RV_OK, RV_PACK_DELETE, RV_PACK_NEW,
-        RV_PACK_RENDER, RV_PENDING, RV_PLUGIN_LOAD, RV_PLUGIN_UNLOAD, RV_RESULT_BACKEND,
-        RV_RESULT_INVALID_ARGUMENTS, RV_RESULT_OTHER, RV_RESULT_TRANSPORT, RV_RESULT_TRUSTED,
-        RV_RESULT_UNTRUSTED, RV_TOOL_CALL, RV_TOOL_CANCEL,
+        RV_API_MAJOR, RV_API_MINOR, RV_BOOLEAN, RV_CALLER_MODEL, RV_CALLER_SCRIPT, RV_ERR_FATAL,
+        RV_ERR_FILE, RV_ERR_LUA, RV_ERR_MISUSE, RV_ERR_REFUSED, RV_ERR_TYPE, RV_ERR_UNSUPPORTED,
+        RV_FILE_ERROR_ALREADY_EXISTS, RV_FILE_ERROR_CONFLICT, RV_FILE_ERROR_DENIED,
+        RV_FILE_ERROR_IO, RV_FILE_ERROR_IS_A_DIRECTORY, RV_FILE_ERROR_NOT_A_DIRECTORY,
+        RV_FILE_ERROR_NOT_EMPTY, RV_FILE_ERROR_NOT_FOUND, RV_FILE_ERROR_OTHER,
+        RV_FILE_TYPE_DIRECTORY, RV_FILE_TYPE_FILE, RV_FILE_TYPE_OTHER, RV_FILE_TYPE_SYMLINK,
+        RV_FUNCTION, RV_INTEGER, RV_LIGHTUSERDATA, RV_MAX_LINE, RV_MAX_NAME, RV_MAX_PATH,
+        RV_MAX_RESULT, RV_MAX_TOOL_JSON, RV_MAX_TOOL_TEXT, RV_MAX_USER_VALUES, RV_MAX_VALUES,
+        RV_MAX_WRITE, RV_NIL, RV_NULL, RV_NUMBER, RV_OK, RV_OPAQUE, RV_PACK_DELETE, RV_PACK_NEW,
+        RV_PACK_OPEN, RV_PACK_RENDER, RV_PENDING, RV_PLUGIN_LOAD, RV_PLUGIN_UNLOAD,
+        RV_RESULT_BACKEND, RV_RESULT_INVALID_ARGUMENTS, RV_RESULT_OTHER, RV_RESULT_TRANSPORT,
+        RV_RESULT_TRUSTED, RV_RESULT_UNTRUSTED, RV_STRING, RV_TABLE, RV_TABLE_LIST, RV_TOOL_CALL,
+        RV_TOOL_CANCEL, RV_USERDATA,
     };
     #[cfg(target_pointer_width = "64")]
     use super::{
-        RvBytes, RvCall, RvDirEntries, RvDirEntry, RvFileAnswer, RvFileError, RvHost, RvLoadArgs,
-        RvPackInfo, RvPackNewArgs, RvPackRenderArgs, RvPluginInfo, RvStat, RvStr, RvToolCallArgs,
-        RvToolInfo, RvToolResult, RvWaker,
+        RvBytes, RvCall, RvCx, RvDirEntries, RvDirEntry, RvFileAnswer, RvFileError, RvFunctionInfo,
+        RvHost, RvIter, RvLoadArgs, RvLua, RvMark, RvMethod, RvPackInfo, RvPackNewArgs,
+        RvPackOpenArgs, RvPackRenderArgs, RvPluginInfo, RvStat, RvStr, RvToolCallArgs, RvToolInfo,
+        RvToolResult, RvUserdataType, RvValue, RvWaker,
     };
 
     #[test]
@@ -951,11 +1424,12 @@ mod tests {
     #[test]
     #[cfg(target_pointer_width = "64")]
     fn the_pack_info_keeps_its_layout() {
-        assert_eq!(size_of::<RvPackInfo>(), 40);
+        assert_eq!(size_of::<RvPackInfo>(), 56);
         assert_eq!(offset_of!(RvPackInfo, size), 0);
         assert_eq!(offset_of!(RvPackInfo, reserved), 4);
         assert_eq!(offset_of!(RvPackInfo, name), 8);
         assert_eq!(offset_of!(RvPackInfo, description), 24);
+        assert_eq!(offset_of!(RvPackInfo, lua_prelude), 40);
     }
 
     #[test]
@@ -1100,6 +1574,93 @@ mod tests {
 
     #[test]
     #[cfg(target_pointer_width = "64")]
+    fn the_lua_types_keep_their_layout() {
+        assert_eq!(size_of::<RvValue>(), 16);
+        assert_eq!(offset_of!(RvValue, kind), 0);
+        assert_eq!(offset_of!(RvValue, reserved), 4);
+        assert_eq!(offset_of!(RvValue, payload), 8);
+
+        assert_eq!(size_of::<RvCx>(), 8);
+        assert_eq!(offset_of!(RvCx, bits), 0);
+        assert_eq!(size_of::<RvMark>(), 8);
+        assert_eq!(offset_of!(RvMark, bits), 0);
+        assert_eq!(size_of::<RvIter>(), 8);
+        assert_eq!(offset_of!(RvIter, bits), 0);
+
+        assert_eq!(size_of::<RvFunctionInfo>(), 40);
+        assert_eq!(offset_of!(RvFunctionInfo, size), 0);
+        assert_eq!(offset_of!(RvFunctionInfo, reserved), 4);
+        assert_eq!(offset_of!(RvFunctionInfo, name), 8);
+        assert_eq!(offset_of!(RvFunctionInfo, call), 24);
+        assert_eq!(offset_of!(RvFunctionInfo, drop_fn), 32);
+
+        assert_eq!(size_of::<RvMethod>(), 24);
+        assert_eq!(offset_of!(RvMethod, name), 0);
+        assert_eq!(offset_of!(RvMethod, call), 16);
+
+        assert_eq!(size_of::<RvUserdataType>(), 112);
+        assert_eq!(offset_of!(RvUserdataType, size), 0);
+        assert_eq!(offset_of!(RvUserdataType, user_values), 4);
+        assert_eq!(offset_of!(RvUserdataType, name), 8);
+        assert_eq!(offset_of!(RvUserdataType, methods), 24);
+        assert_eq!(offset_of!(RvUserdataType, method_count), 32);
+        assert_eq!(offset_of!(RvUserdataType, index), 40);
+        assert_eq!(offset_of!(RvUserdataType, newindex), 48);
+        assert_eq!(offset_of!(RvUserdataType, tostring), 56);
+        assert_eq!(offset_of!(RvUserdataType, eq), 64);
+        assert_eq!(offset_of!(RvUserdataType, lt), 72);
+        assert_eq!(offset_of!(RvUserdataType, le), 80);
+        assert_eq!(offset_of!(RvUserdataType, len), 88);
+        assert_eq!(offset_of!(RvUserdataType, call), 96);
+        assert_eq!(offset_of!(RvUserdataType, drop_fn), 104);
+
+        assert_eq!(size_of::<RvLua>(), 248);
+        assert_eq!(offset_of!(RvLua, size), 0);
+        assert_eq!(offset_of!(RvLua, reserved), 4);
+        assert_eq!(offset_of!(RvLua, raise), 8);
+        assert_eq!(offset_of!(RvLua, error_message), 16);
+        assert_eq!(offset_of!(RvLua, clear_error), 24);
+        assert_eq!(offset_of!(RvLua, check_cancel), 32);
+        assert_eq!(offset_of!(RvLua, mark), 40);
+        assert_eq!(offset_of!(RvLua, release_to), 48);
+        assert_eq!(offset_of!(RvLua, new_string), 56);
+        assert_eq!(offset_of!(RvLua, string_bytes), 64);
+        assert_eq!(offset_of!(RvLua, new_table), 72);
+        assert_eq!(offset_of!(RvLua, mark_list), 80);
+        assert_eq!(offset_of!(RvLua, is_list), 88);
+        assert_eq!(offset_of!(RvLua, get), 96);
+        assert_eq!(offset_of!(RvLua, get_field), 104);
+        assert_eq!(offset_of!(RvLua, raw_get), 112);
+        assert_eq!(offset_of!(RvLua, set), 120);
+        assert_eq!(offset_of!(RvLua, set_field), 128);
+        assert_eq!(offset_of!(RvLua, raw_len), 136);
+        assert_eq!(offset_of!(RvLua, set_metatable), 144);
+        assert_eq!(offset_of!(RvLua, raw_equal), 152);
+        assert_eq!(offset_of!(RvLua, iter_begin), 160);
+        assert_eq!(offset_of!(RvLua, iter_next), 168);
+        assert_eq!(offset_of!(RvLua, new_function), 176);
+        assert_eq!(offset_of!(RvLua, call), 184);
+        assert_eq!(offset_of!(RvLua, return_values), 192);
+        assert_eq!(offset_of!(RvLua, new_userdata), 200);
+        assert_eq!(offset_of!(RvLua, userdata_data), 208);
+        assert_eq!(offset_of!(RvLua, get_user_value), 216);
+        assert_eq!(offset_of!(RvLua, set_user_value), 224);
+        assert_eq!(offset_of!(RvLua, from_json), 232);
+        assert_eq!(offset_of!(RvLua, to_json), 240);
+
+        assert_eq!(size_of::<RvPackOpenArgs>(), 72);
+        assert_eq!(offset_of!(RvPackOpenArgs, size), 0);
+        assert_eq!(offset_of!(RvPackOpenArgs, reserved), 4);
+        assert_eq!(offset_of!(RvPackOpenArgs, ctx), 8);
+        assert_eq!(offset_of!(RvPackOpenArgs, lua_cx), 16);
+        assert_eq!(offset_of!(RvPackOpenArgs, pack_id), 24);
+        assert_eq!(offset_of!(RvPackOpenArgs, env), 40);
+        assert_eq!(offset_of!(RvPackOpenArgs, lua), 56);
+        assert_eq!(offset_of!(RvPackOpenArgs, refuse), 64);
+    }
+
+    #[test]
+    #[cfg(target_pointer_width = "64")]
     fn the_call_keeps_its_layout() {
         assert_eq!(size_of::<RvCall>(), 48);
         assert_eq!(offset_of!(RvCall, size), 0);
@@ -1114,6 +1675,9 @@ mod tests {
     #[test]
     fn the_status_codes_keep_their_numbers() {
         assert_eq!(RV_OK, 0);
+        assert_eq!(RV_ERR_LUA, 1);
+        assert_eq!(RV_ERR_FATAL, 2);
+        assert_eq!(RV_ERR_TYPE, 3);
         assert_eq!(RV_ERR_MISUSE, 4);
         assert_eq!(RV_ERR_REFUSED, 5);
         assert_eq!(RV_ERR_UNSUPPORTED, 6);
@@ -1130,6 +1694,24 @@ mod tests {
         assert_eq!(RV_MAX_TOOL_JSON, 262_144);
         assert_eq!(RV_MAX_RESULT, 16_777_216);
         assert_eq!(RV_MAX_WRITE, 16_777_216);
+        assert_eq!(RV_MAX_VALUES, 255);
+        assert_eq!(RV_MAX_USER_VALUES, 4);
+        assert_eq!(RV_TABLE_LIST, 1);
+    }
+
+    #[test]
+    fn the_lua_kinds_keep_their_numbers() {
+        assert_eq!(RV_NIL, 0);
+        assert_eq!(RV_BOOLEAN, 1);
+        assert_eq!(RV_INTEGER, 2);
+        assert_eq!(RV_NUMBER, 3);
+        assert_eq!(RV_NULL, 4);
+        assert_eq!(RV_LIGHTUSERDATA, 5);
+        assert_eq!(RV_STRING, 6);
+        assert_eq!(RV_TABLE, 7);
+        assert_eq!(RV_FUNCTION, 8);
+        assert_eq!(RV_USERDATA, 9);
+        assert_eq!(RV_OPAQUE, 10);
     }
 
     #[test]
@@ -1164,6 +1746,7 @@ mod tests {
         assert_eq!(RV_TOOL_CALL, 5);
         assert_eq!(RV_TOOL_CANCEL, 6);
         assert_eq!(RV_PACK_RENDER, 7);
+        assert_eq!(RV_PACK_OPEN, 8);
     }
 
     #[test]

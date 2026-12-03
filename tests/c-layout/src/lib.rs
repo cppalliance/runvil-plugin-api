@@ -21,19 +21,23 @@ mod tests {
     use std::{ptr, slice};
 
     use runvil_plugin_sys::{
-        RV_API_MAJOR, RV_API_MINOR, RV_CALLER_MODEL, RV_CALLER_SCRIPT, RV_ERR_FILE, RV_ERR_MISUSE,
-        RV_ERR_REFUSED, RV_ERR_UNSUPPORTED, RV_FILE_ERROR_ALREADY_EXISTS, RV_FILE_ERROR_CONFLICT,
-        RV_FILE_ERROR_DENIED, RV_FILE_ERROR_IO, RV_FILE_ERROR_IS_A_DIRECTORY,
-        RV_FILE_ERROR_NOT_A_DIRECTORY, RV_FILE_ERROR_NOT_EMPTY, RV_FILE_ERROR_NOT_FOUND,
-        RV_FILE_ERROR_OTHER, RV_FILE_TYPE_DIRECTORY, RV_FILE_TYPE_FILE, RV_FILE_TYPE_OTHER,
-        RV_FILE_TYPE_SYMLINK, RV_MAX_LINE, RV_MAX_NAME, RV_MAX_PATH, RV_MAX_RESULT,
-        RV_MAX_TOOL_JSON, RV_MAX_TOOL_TEXT, RV_MAX_WRITE, RV_OK, RV_PACK_DELETE, RV_PACK_NEW,
-        RV_PACK_RENDER, RV_PENDING, RV_PLUGIN_LOAD, RV_PLUGIN_UNLOAD, RV_RESULT_BACKEND,
-        RV_RESULT_INVALID_ARGUMENTS, RV_RESULT_OTHER, RV_RESULT_TRANSPORT, RV_RESULT_TRUSTED,
-        RV_RESULT_UNTRUSTED, RV_TOOL_CALL, RV_TOOL_CANCEL, RvBytes, RvCall, RvCaller, RvDirEntries,
-        RvDirEntry, RvFileAnswer, RvFileError, RvFileErrorKind, RvFileType, RvHost, RvLoadArgs,
-        RvPackInfo, RvPackNewArgs, RvPackRenderArgs, RvPluginInfo, RvResultKind, RvStat, RvStatus,
-        RvStr, RvToolCallArgs, RvToolInfo, RvToolResult, RvVerb, RvWaker,
+        RV_API_MAJOR, RV_API_MINOR, RV_BOOLEAN, RV_CALLER_MODEL, RV_CALLER_SCRIPT, RV_ERR_FATAL,
+        RV_ERR_FILE, RV_ERR_LUA, RV_ERR_MISUSE, RV_ERR_REFUSED, RV_ERR_TYPE, RV_ERR_UNSUPPORTED,
+        RV_FILE_ERROR_ALREADY_EXISTS, RV_FILE_ERROR_CONFLICT, RV_FILE_ERROR_DENIED,
+        RV_FILE_ERROR_IO, RV_FILE_ERROR_IS_A_DIRECTORY, RV_FILE_ERROR_NOT_A_DIRECTORY,
+        RV_FILE_ERROR_NOT_EMPTY, RV_FILE_ERROR_NOT_FOUND, RV_FILE_ERROR_OTHER,
+        RV_FILE_TYPE_DIRECTORY, RV_FILE_TYPE_FILE, RV_FILE_TYPE_OTHER, RV_FILE_TYPE_SYMLINK,
+        RV_FUNCTION, RV_INTEGER, RV_LIGHTUSERDATA, RV_MAX_LINE, RV_MAX_NAME, RV_MAX_PATH,
+        RV_MAX_RESULT, RV_MAX_TOOL_JSON, RV_MAX_TOOL_TEXT, RV_MAX_USER_VALUES, RV_MAX_VALUES,
+        RV_MAX_WRITE, RV_NIL, RV_NULL, RV_NUMBER, RV_OK, RV_OPAQUE, RV_PACK_DELETE, RV_PACK_NEW,
+        RV_PACK_OPEN, RV_PACK_RENDER, RV_PENDING, RV_PLUGIN_LOAD, RV_PLUGIN_UNLOAD,
+        RV_RESULT_BACKEND, RV_RESULT_INVALID_ARGUMENTS, RV_RESULT_OTHER, RV_RESULT_TRANSPORT,
+        RV_RESULT_TRUSTED, RV_RESULT_UNTRUSTED, RV_STRING, RV_TABLE, RV_TABLE_LIST, RV_TOOL_CALL,
+        RV_TOOL_CANCEL, RV_USERDATA, RvBytes, RvCall, RvCaller, RvCx, RvDirEntries, RvDirEntry,
+        RvFileAnswer, RvFileError, RvFileErrorKind, RvFileType, RvFunctionInfo, RvHost, RvIter,
+        RvKind, RvLoadArgs, RvLua, RvMark, RvMethod, RvPackInfo, RvPackNewArgs, RvPackOpenArgs,
+        RvPackRenderArgs, RvPluginInfo, RvResultKind, RvStat, RvStatus, RvStr, RvToolCallArgs,
+        RvToolInfo, RvToolResult, RvUserdataType, RvValue, RvVerb, RvWaker,
     };
 
     /// One entry of the table in `layout.c`.
@@ -56,8 +60,12 @@ mod tests {
         safe fn rv_cpp_offset_of_pack_render_add_tool() -> usize;
         /// sizeof(RvToolCallArgs) as C++ sees it.
         safe fn rv_cpp_size_of_tool_call_args() -> usize;
-        /// offsetof(RvToolCallArgs, model) as C++ sees it.
+        /// `offsetof(RvToolCallArgs, model)` as C++ sees it.
         safe fn rv_cpp_offset_of_tool_call_model() -> usize;
+        /// `sizeof(RvLua)` as C++ sees it.
+        safe fn rv_cpp_size_of_lua() -> usize;
+        /// `sizeof(RvPackOpenArgs)` as C++ sees it.
+        safe fn rv_cpp_size_of_pack_open_args() -> usize;
         /// `runvil_plugin` as C++ names it.
         safe fn rv_cpp_entry() -> unsafe extern "C" fn(*mut RvCall) -> RvStatus;
     }
@@ -113,7 +121,7 @@ mod tests {
 
     /// What Rust sees, in the order of the table in `layout.c`.
     fn rust_layout() -> BTreeMap<String, usize> {
-        [data_structs(), call_structs(), constants()]
+        [data_structs(), call_structs(), lua_structs(), constants()]
             .into_iter()
             .flatten()
             .map(|(what, value)| (what.to_owned(), value))
@@ -165,6 +173,7 @@ mod tests {
             offset!(RvPackInfo, reserved),
             offset!(RvPackInfo, name),
             offset!(RvPackInfo, description),
+            offset!(RvPackInfo, lua_prelude),
             size!(RvToolInfo),
             offset!(RvToolInfo, size),
             offset!(RvToolInfo, reserved),
@@ -236,6 +245,89 @@ mod tests {
             offset!(RvToolCallArgs, section),
             offset!(RvToolCallArgs, entry),
             offset!(RvToolCallArgs, model),
+        ]
+    }
+
+    /// The Lua native prelude structs, `RvPackOpenArgs`, and `RvCall`.
+    fn lua_structs() -> Vec<(&'static str, usize)> {
+        vec![
+            size!(RvKind),
+            size!(RvValue),
+            offset!(RvValue, kind),
+            offset!(RvValue, reserved),
+            offset!(RvValue, payload),
+            size!(RvCx),
+            offset!(RvCx, bits),
+            size!(RvMark),
+            offset!(RvMark, bits),
+            size!(RvIter),
+            offset!(RvIter, bits),
+            size!(RvFunctionInfo),
+            offset!(RvFunctionInfo, size),
+            offset!(RvFunctionInfo, reserved),
+            offset!(RvFunctionInfo, name),
+            offset!(RvFunctionInfo, call),
+            offset!(RvFunctionInfo, drop_fn),
+            size!(RvMethod),
+            offset!(RvMethod, name),
+            offset!(RvMethod, call),
+            size!(RvUserdataType),
+            offset!(RvUserdataType, size),
+            offset!(RvUserdataType, user_values),
+            offset!(RvUserdataType, name),
+            offset!(RvUserdataType, methods),
+            offset!(RvUserdataType, method_count),
+            offset!(RvUserdataType, index),
+            offset!(RvUserdataType, newindex),
+            offset!(RvUserdataType, tostring),
+            offset!(RvUserdataType, eq),
+            offset!(RvUserdataType, lt),
+            offset!(RvUserdataType, le),
+            offset!(RvUserdataType, len),
+            offset!(RvUserdataType, call),
+            offset!(RvUserdataType, drop_fn),
+            size!(RvLua),
+            offset!(RvLua, size),
+            offset!(RvLua, reserved),
+            offset!(RvLua, raise),
+            offset!(RvLua, error_message),
+            offset!(RvLua, clear_error),
+            offset!(RvLua, check_cancel),
+            offset!(RvLua, mark),
+            offset!(RvLua, release_to),
+            offset!(RvLua, new_string),
+            offset!(RvLua, string_bytes),
+            offset!(RvLua, new_table),
+            offset!(RvLua, mark_list),
+            offset!(RvLua, is_list),
+            offset!(RvLua, get),
+            offset!(RvLua, get_field),
+            offset!(RvLua, raw_get),
+            offset!(RvLua, set),
+            offset!(RvLua, set_field),
+            offset!(RvLua, raw_len),
+            offset!(RvLua, set_metatable),
+            offset!(RvLua, raw_equal),
+            offset!(RvLua, iter_begin),
+            offset!(RvLua, iter_next),
+            offset!(RvLua, new_function),
+            offset!(RvLua, call),
+            offset!(RvLua, return_values),
+            offset!(RvLua, new_userdata),
+            offset!(RvLua, userdata_data),
+            offset!(RvLua, get_user_value),
+            offset!(RvLua, set_user_value),
+            offset!(RvLua, from_json),
+            offset!(RvLua, to_json),
+            size!(RvPackOpenArgs),
+            offset!(RvPackOpenArgs, size),
+            offset!(RvPackOpenArgs, reserved),
+            offset!(RvPackOpenArgs, ctx),
+            offset!(RvPackOpenArgs, lua_cx),
+            offset!(RvPackOpenArgs, pack_id),
+            offset!(RvPackOpenArgs, env),
+            offset!(RvPackOpenArgs, lua),
+            offset!(RvPackOpenArgs, refuse),
             size!(RvCall),
             offset!(RvCall, size),
             offset!(RvCall, verb),
@@ -251,6 +343,9 @@ mod tests {
     fn constants() -> Vec<(&'static str, usize)> {
         vec![
             value!(RV_OK),
+            value!(RV_ERR_LUA),
+            value!(RV_ERR_FATAL),
+            value!(RV_ERR_TYPE),
             value!(RV_ERR_MISUSE),
             value!(RV_ERR_REFUSED),
             value!(RV_ERR_UNSUPPORTED),
@@ -263,6 +358,7 @@ mod tests {
             value!(RV_TOOL_CALL),
             value!(RV_TOOL_CANCEL),
             value!(RV_PACK_RENDER),
+            value!(RV_PACK_OPEN),
             value!(RV_RESULT_UNTRUSTED),
             value!(RV_RESULT_TRUSTED),
             value!(RV_RESULT_INVALID_ARGUMENTS),
@@ -284,6 +380,17 @@ mod tests {
             value!(RV_FILE_ERROR_NOT_EMPTY),
             value!(RV_CALLER_MODEL),
             value!(RV_CALLER_SCRIPT),
+            value!(RV_NIL),
+            value!(RV_BOOLEAN),
+            value!(RV_INTEGER),
+            value!(RV_NUMBER),
+            value!(RV_NULL),
+            value!(RV_LIGHTUSERDATA),
+            value!(RV_STRING),
+            value!(RV_TABLE),
+            value!(RV_FUNCTION),
+            value!(RV_USERDATA),
+            value!(RV_OPAQUE),
             value!(RV_API_MAJOR),
             value!(RV_API_MINOR),
             value!(RV_MAX_NAME),
@@ -293,6 +400,9 @@ mod tests {
             value!(RV_MAX_TOOL_JSON),
             value!(RV_MAX_RESULT),
             value!(RV_MAX_WRITE),
+            value!(RV_MAX_VALUES),
+            value!(RV_MAX_USER_VALUES),
+            value!(RV_TABLE_LIST),
         ]
     }
 
@@ -332,6 +442,8 @@ mod tests {
     #[test]
     fn cpp_sees_the_same_call_and_reaches_the_c_entry_point() {
         assert_eq!(rv_cpp_size_of_call(), size_of::<RvCall>());
+        assert_eq!(rv_cpp_size_of_lua(), size_of::<RvLua>());
+        assert_eq!(rv_cpp_size_of_pack_open_args(), size_of::<RvPackOpenArgs>());
         // SAFETY: the address is the C entry point, which never reads its
         // argument.
         let status = unsafe { rv_cpp_entry()(ptr::null_mut()) };

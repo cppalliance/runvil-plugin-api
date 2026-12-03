@@ -58,6 +58,10 @@
  *   instance of a Pack the tools a section offered from it and the model
  *   that will read them, and lists the tools the model is shown, with
  *   `add_tool`.
+ * - `RV_PACK_OPEN` (8), with an `RvPackOpenArgs`: runs one Pack
+ *   instance's native prelude in a section VM, setting globals on the
+ *   prelude environment `env` through the `RvLua` table. A Pack with no
+ *   native prelude answers `RV_ERR_UNSUPPORTED`.
  *
  * A Plugin answers a verb it does not know with `RV_ERR_UNSUPPORTED`.
  * `RV_PLUGIN_UNLOAD`, `RV_PACK_DELETE`, and `RV_TOOL_CANCEL` return
@@ -65,10 +69,19 @@
  *
  * # Packs
  *
- * - A Plugin inserts each of its Packs once, while it loads. The Host
+ * - A Plugin inserts each of its Packs once, while it loads, with an
+ *   `RvPackInfo` that names the Pack, describes it, and optionally
+ *   supplies `lua_prelude`, Lua source run in each section VM of a prompt
+ *   that declares the Pack. The Host
  *   makes one instance of a Pack for each run that holds the Pack, with
  *   `RV_PACK_NEW`, and frees the instance with `RV_PACK_DELETE` when
  *   the run ends.
+ * - For each section VM of a prompt that declares a Pack under `uses:`,
+ *   the Host sends `RV_PACK_OPEN` to the run's instance of the Pack,
+ *   passing the Pack's prelude environment `env` and the `RvLua` table.
+ *   When the Pack also has a `lua_prelude`, that Lua chunk runs after
+ *   `RV_PACK_OPEN` in the same environment. Every field set on `env`
+ *   becomes a global in the section VM once both finish.
  * - An instance's catalog tools are the ones it adds during
  *   `RV_PACK_NEW`, and they stay fixed for the run. A render may list
  *   other tools for a model, as the section on renders says. The Host
@@ -310,23 +323,27 @@
  * - A waker belongs to the Host, with what its `ctx` points at. The
  *   Plugin copies the `RvWaker` it keeps and frees nothing of it.
  *
- * # Reserved numbers
- *
- * Verb 8 and status codes 1 to 3 are reserved for later versions, so
- * those numbers never get another meaning. This version declares no
- * constant for them, sends no such verb, and returns none of those codes.
- *
  * # Status codes
  *
  * - `RV_OK` (0) is success.
- * - Codes 1 to 3 are reserved.
+ * - `RV_ERR_LUA` (1) means Lua raised an error, which the call now
+ *   holds. `clear_error` in `RvLua` catches it; returning the status
+ *   from a Pack callback raises it unchanged.
+ * - `RV_ERR_FATAL` (2) means the VM reached its memory limit or the
+ *   run was canceled. It cannot be cleared, every later `RvLua` call
+ *   with the same context returns it, and the Engine raises it when the
+ *   Pack callback returns.
+ * - `RV_ERR_TYPE` (3) means a value had the wrong `RvKind` for an
+ *   `RvLua` call; nothing was raised in Lua.
  * - `RV_ERR_MISUSE` (4) means the caller broke the contract.
  * - `RV_ERR_REFUSED` (5) means the Plugin declined: to load, to make a
- *   Pack instance, or to render a Pack's tools.
+ *   Pack instance, to render a Pack's tools, or to open a Pack's native
+ *   prelude.
  * - `RV_ERR_UNSUPPORTED` (6) means the Plugin cannot answer the call: it
- *   does not know the verb, does not render for `RV_PACK_RENDER`, the
- *   Host reports a version the Plugin was not built for, or a struct's
- *   `size` is smaller than the Plugin expects.
+ *   does not know the verb, does not render for `RV_PACK_RENDER`, has
+ *   no native prelude for `RV_PACK_OPEN`, the Host reports a version
+ *   the Plugin was not built for, or a struct's `size` is smaller than
+ *   the Plugin expects.
  * - `RV_PENDING` (7) means a tool call is parked: the Host sends its
  *   next step after the Plugin wakes the call, or when the answer to the
  *   step's file request is ready. Only `RV_TOOL_CALL` returns it.
@@ -376,6 +393,15 @@ typedef struct RvPackNewArgs RvPackNewArgs;
 typedef struct RvPackRenderArgs RvPackRenderArgs;
 typedef struct RvWaker RvWaker;
 typedef struct RvToolCallArgs RvToolCallArgs;
+typedef struct RvValue RvValue;
+typedef struct RvCx RvCx;
+typedef struct RvMark RvMark;
+typedef struct RvIter RvIter;
+typedef struct RvFunctionInfo RvFunctionInfo;
+typedef struct RvMethod RvMethod;
+typedef struct RvUserdataType RvUserdataType;
+typedef struct RvLua RvLua;
+typedef struct RvPackOpenArgs RvPackOpenArgs;
 typedef struct RvCall RvCall;
 
 /**
@@ -386,7 +412,7 @@ typedef struct RvCall RvCall;
 /**
  * The contract's minor version, which `RvHost` reports.
  */
-#define RV_API_MINOR 9
+#define RV_API_MINOR 10
 
 /**
  * The most bytes in a name segment, a version, or a wire name.
@@ -404,7 +430,7 @@ typedef struct RvCall RvCall;
 #define RV_MAX_PATH 4096
 
 /**
- * The most bytes in a tool's description.
+ * The most bytes in a tool's description, or in a Pack's `lua_prelude`.
  */
 #define RV_MAX_TOOL_TEXT 65536
 
@@ -422,6 +448,21 @@ typedef struct RvCall RvCall;
  * The most bytes `file_write` or `file_append` takes in one request.
  */
 #define RV_MAX_WRITE 16777216
+
+/**
+ * The most `RvValue` items one `RvLua` call passes or returns.
+ */
+#define RV_MAX_VALUES 255
+
+/**
+ * The most Lua values one userdata instance holds.
+ */
+#define RV_MAX_USER_VALUES 4
+
+/**
+ * `new_table` flag: mark the new table as a list, as `json.array()` does.
+ */
+#define RV_TABLE_LIST 1
 
 /**
  * What every function in the contract returns, except `wake`, which
@@ -459,6 +500,12 @@ typedef uint32_t RvFileErrorKind;
  * integer, as `RvVerb` is.
  */
 typedef uint32_t RvCaller;
+
+/**
+ * The kind of a Lua value in an `RvValue`. A fixed-width integer, as
+ * `RvVerb` is.
+ */
+typedef uint32_t RvKind;
 
 /**
  * A UTF-8 string that is not NUL-terminated.
@@ -636,6 +683,12 @@ struct RvPackInfo {
    * with no control characters. It may be empty.
    */
   struct RvStr description;
+  /**
+   * Optional Lua source run after `RV_PACK_OPEN` in the Pack's
+   * prelude environment, at most `RV_MAX_TOOL_TEXT` bytes of UTF-8.
+   * Empty (`{NULL, 0}`) when the Pack has no Lua prelude.
+   */
+  struct RvStr lua_prelude;
 };
 
 /**
@@ -991,6 +1044,463 @@ struct RvToolCallArgs {
 };
 
 /**
+ * One Lua value. Scalars (`nil`, booleans, integers, floats, `json.null`,
+ * and light userdata) travel in `payload`. Strings, tables, functions,
+ * userdata, and opaque values are handles in `payload` that only the
+ * Engine creates, valid until the call returns or `release_to` releases
+ * them.
+ */
+struct RvValue {
+  /**
+   * One of the `RV_` kind constants.
+   */
+  RvKind kind;
+  /**
+   * Zero.
+   */
+  uint32_t reserved;
+  /**
+   * The scalar bits (`0`/`1` for `RV_BOOLEAN`, `i64 as u64` for
+   * `RV_INTEGER`, `f64::to_bits` for `RV_NUMBER`, pointer address
+   * for `RV_LIGHTUSERDATA`, `0` for `RV_NIL` and `RV_NULL`), or
+   * the Engine-issued handle for `RV_STRING` through `RV_OPAQUE`.
+   */
+  uint64_t payload;
+};
+
+/**
+ * One active Pack Lua call: one `RV_PACK_OPEN` call, or one call of an
+ * `RvFunction`. Valid only while that call runs, on its own thread, and
+ * only as the innermost active call on that thread.
+ */
+struct RvCx {
+  /**
+   * The Engine's call token.
+   */
+  uint64_t bits;
+};
+
+/**
+ * A position in a call's handle arena, returned by `mark` and passed to
+ * `release_to`.
+ */
+struct RvMark {
+  /**
+   * The Engine's arena mark token.
+   */
+  uint64_t bits;
+};
+
+/**
+ * A table walk owned by one call, returned by `iter_begin` and stepped by
+ * `iter_next`.
+ */
+struct RvIter {
+  /**
+   * The Engine's iterator token.
+   */
+  uint64_t bits;
+};
+
+/**
+ * One method of an `RvUserdataType`, called from Lua as `u:name(...)`.
+ */
+struct RvMethod {
+  /**
+   * The method's name, at most `RV_MAX_NAME` bytes of UTF-8.
+   */
+  struct RvStr name;
+  /**
+   * The callback; `data` is the instance's data and `args[0]` is the
+   * instance.
+   */
+  RvStatus (*call)(struct RvCx cx,
+                   const struct RvLua *lua,
+                   void *data,
+                   const struct RvValue *args,
+                   size_t nargs);
+};
+
+/**
+ * Describes a userdata type passed to `new_userdata`. The `RvUserdataType`
+ * struct and its `methods` slice must stay valid for the life of the
+ * Plugin. The Engine builds one protected metatable per type and VM:
+ * `getmetatable` returns the type `name`, `__gc` calls `drop_fn`, and the
+ * Pack never sees the metatable. Before every callback below, the Engine
+ * checks that the receiver operand is an instance of this exact type and
+ * raises otherwise, so `data` always belongs to this type.
+ */
+struct RvUserdataType {
+  /**
+   * The size of this struct in bytes: `sizeof(RvUserdataType)`.
+   */
+  uint32_t size;
+  /**
+   * How many Lua values each instance holds: 0 to
+   * `RV_MAX_USER_VALUES`.
+   */
+  uint32_t user_values;
+  /**
+   * The type's name, such as `url.Url`, at most `RV_MAX_NAME` bytes
+   * of UTF-8.
+   */
+  struct RvStr name;
+  /**
+   * The first of `method_count` methods, or NULL when `method_count` is
+   * zero.
+   */
+  const struct RvMethod *methods;
+  /**
+   * How many methods `methods` points at.
+   */
+  size_t method_count;
+  /**
+   * Optional `__index` fallback when `u.key` is not among `methods`;
+   * receives `(u, key)`.
+   */
+  RvStatus (*index)(struct RvCx cx,
+                    const struct RvLua *lua,
+                    void *data,
+                    const struct RvValue *args,
+                    size_t nargs);
+  /**
+   * Optional `__newindex` for `u.key = v`; receives `(u, key, v)`.
+   * When `None`, assigning a field raises.
+   */
+  RvStatus (*newindex)(struct RvCx cx,
+                       const struct RvLua *lua,
+                       void *data,
+                       const struct RvValue *args,
+                       size_t nargs);
+  /**
+   * Optional `__tostring`. When `None`, `tostring(u)` returns the type
+   * `name`, never a memory address.
+   */
+  RvStatus (*tostring)(struct RvCx cx,
+                       const struct RvLua *lua,
+                       void *data,
+                       const struct RvValue *args,
+                       size_t nargs);
+  /**
+   * Optional `__eq` for `u == v` when both operands are userdata of
+   * this type. When `None`, userdata compare by identity.
+   */
+  RvStatus (*eq)(struct RvCx cx,
+                 const struct RvLua *lua,
+                 void *data,
+                 const struct RvValue *args,
+                 size_t nargs);
+  /**
+   * Optional `__lt` for `u < v`.
+   */
+  RvStatus (*lt)(struct RvCx cx,
+                 const struct RvLua *lua,
+                 void *data,
+                 const struct RvValue *args,
+                 size_t nargs);
+  /**
+   * Optional `__le` for `u <= v`.
+   */
+  RvStatus (*le)(struct RvCx cx,
+                 const struct RvLua *lua,
+                 void *data,
+                 const struct RvValue *args,
+                 size_t nargs);
+  /**
+   * Optional `__len` for `#u`.
+   */
+  RvStatus (*len)(struct RvCx cx,
+                  const struct RvLua *lua,
+                  void *data,
+                  const struct RvValue *args,
+                  size_t nargs);
+  /**
+   * Optional `__call` for `u(...)`; `args[0]` is `u`.
+   */
+  RvStatus (*call)(struct RvCx cx,
+                   const struct RvLua *lua,
+                   void *data,
+                   const struct RvValue *args,
+                   size_t nargs);
+  /**
+   * Frees an instance's `data` when Lua collects it or the VM closes.
+   */
+  void (*drop_fn)(void *data);
+};
+
+/**
+ * The Lua API table the Host lends to `RV_PACK_OPEN` and to every
+ * `RvFunction`. The Engine implements every entry with its own `mlua`.
+ */
+struct RvLua {
+  /**
+   * The size of this struct in bytes: `sizeof(RvLua)`.
+   */
+  uint32_t size;
+  /**
+   * Zero.
+   */
+  uint32_t reserved;
+  /**
+   * Holds an author error with `message` (UTF-8, at most
+   * `RV_MAX_LINE` bytes) and returns `RV_ERR_LUA`.
+   */
+  RvStatus (*raise)(struct RvCx cx, struct RvStr message);
+  /**
+   * Reads the held error's message into `out`, valid until
+   * `clear_error` or the end of the call.
+   */
+  RvStatus (*error_message)(struct RvCx cx, struct RvStr *out);
+  /**
+   * Drops a held `RV_ERR_LUA`, `RV_ERR_TYPE`, or `RV_ERR_MISUSE`.
+   * Returns `RV_ERR_FATAL` when a fatal error is held.
+   */
+  RvStatus (*clear_error)(struct RvCx cx);
+  /**
+   * Returns `RV_ERR_FATAL` once the run is canceled.
+   */
+  RvStatus (*check_cancel)(struct RvCx cx);
+  /**
+   * Records the current position in the call's handle arena.
+   */
+  RvStatus (*mark)(struct RvCx cx, struct RvMark *out);
+  /**
+   * Releases every handle created after `mark`. A released handle is
+   * refused afterward, even if its slot is reused.
+   */
+  RvStatus (*release_to)(struct RvCx cx, struct RvMark mark);
+  /**
+   * Copies `bytes` into a new Lua string handle.
+   */
+  RvStatus (*new_string)(struct RvCx cx, struct RvBytes bytes, struct RvValue *out);
+  /**
+   * Borrows a Lua string's bytes, valid while `string` is. `RV_STRING`
+   * only: numbers are never coerced.
+   */
+  RvStatus (*string_bytes)(struct RvCx cx, struct RvValue string, struct RvBytes *out);
+  /**
+   * Creates a new Lua table; `flags` may hold `RV_TABLE_LIST`.
+   */
+  RvStatus (*new_table)(struct RvCx cx,
+                        uint32_t list_hint,
+                        uint32_t field_hint,
+                        uint32_t flags,
+                        struct RvValue *out);
+  /**
+   * Marks `table` as a list with `json.array(t)`'s rules: a table with
+   * any other metatable is refused.
+   */
+  RvStatus (*mark_list)(struct RvCx cx, struct RvValue table);
+  /**
+   * Writes `1` to `out` when `value` is a table with the list marker,
+   * and `0` otherwise.
+   */
+  RvStatus (*is_list)(struct RvCx cx, struct RvValue value, uint32_t *out);
+  /**
+   * `object[key]`, running `__index` as Lua does. `object` is a table
+   * or userdata.
+   */
+  RvStatus (*get)(struct RvCx cx, struct RvValue object, struct RvValue key, struct RvValue *out);
+  /**
+   * `object[name]`, running `__index` as Lua does.
+   */
+  RvStatus (*get_field)(struct RvCx cx,
+                        struct RvValue object,
+                        struct RvStr name,
+                        struct RvValue *out);
+  /**
+   * `table[key]` without metamethods.
+   */
+  RvStatus (*raw_get)(struct RvCx cx, struct RvValue table, struct RvValue key, struct RvValue *out);
+  /**
+   * `object[key] = value`, running `__newindex` as Lua does, so `var`
+   * validation and every read-only refusal apply.
+   */
+  RvStatus (*set)(struct RvCx cx, struct RvValue object, struct RvValue key, struct RvValue value);
+  /**
+   * `object[name] = value`, running `__newindex` as Lua does.
+   */
+  RvStatus (*set_field)(struct RvCx cx,
+                        struct RvValue object,
+                        struct RvStr name,
+                        struct RvValue value);
+  /**
+   * A table's border length, without `__len`, unsealing table-backed
+   * Engine views.
+   */
+  RvStatus (*raw_len)(struct RvCx cx, struct RvValue table, int64_t *out);
+  /**
+   * `setmetatable(table, metatable)` with Lua's protection rules,
+   * refusing any metatable holding `__gc`, `__mode`, or `__close`.
+   */
+  RvStatus (*set_metatable)(struct RvCx cx, struct RvValue table, struct RvValue metatable);
+  /**
+   * `rawequal(a, b)`: identity for handles, value for scalars.
+   */
+  RvStatus (*raw_equal)(struct RvCx cx, struct RvValue a, struct RvValue b, uint32_t *out);
+  /**
+   * Captures a table's keys once in the Engine's deterministic `pairs`
+   * order (unsealing table-backed Engine views).
+   */
+  RvStatus (*iter_begin)(struct RvCx cx, struct RvValue table, struct RvIter *out);
+  /**
+   * Advances `iter` to the next live entry. At the end, writes `1` to
+   * `done` and `nil` to `key` and `value`.
+   */
+  RvStatus (*iter_next)(struct RvCx cx,
+                        struct RvIter iter,
+                        struct RvValue *key,
+                        struct RvValue *value,
+                        uint32_t *done);
+  /**
+   * Creates a Lua function backed by `info->call`. Ownership of `data`
+   * passes to the Engine on every path (freed via `info->drop_fn` on
+   * failure or when Lua collects the function).
+   */
+  RvStatus (*new_function)(struct RvCx cx,
+                           const struct RvFunctionInfo *info,
+                           void *data,
+                           struct RvValue *out);
+  /**
+   * Calls `callee(args...)`, keeping `nresults` results and filling
+   * missing ones with `nil`. A yield inside fails as `RV_ERR_LUA`.
+   */
+  RvStatus (*call)(struct RvCx cx,
+                   struct RvValue callee,
+                   const struct RvValue *args,
+                   size_t nargs,
+                   struct RvValue *results,
+                   size_t nresults);
+  /**
+   * Sets the current `RvFunction`'s return values; a second call
+   * replaces the first. Refused inside `RV_PACK_OPEN`.
+   */
+  RvStatus (*return_values)(struct RvCx cx, const struct RvValue *values, size_t count);
+  /**
+   * Creates a new userdata instance of `ty`. Ownership of `data` passes
+   * to the Engine on every path and is freed with `ty->drop_fn`.
+   */
+  RvStatus (*new_userdata)(struct RvCx cx,
+                           const struct RvUserdataType *ty,
+                           void *data,
+                           struct RvValue *out);
+  /**
+   * Reads the `data` pointer of an instance of `ty`, or returns
+   * `RV_ERR_TYPE` for any other value.
+   */
+  RvStatus (*userdata_data)(struct RvCx cx,
+                            struct RvValue value,
+                            const struct RvUserdataType *ty,
+                            void **out);
+  /**
+   * Reads user value slot `index` (below `ty->user_values`) on an
+   * instance of `ty`.
+   */
+  RvStatus (*get_user_value)(struct RvCx cx,
+                             struct RvValue value,
+                             const struct RvUserdataType *ty,
+                             uint32_t index,
+                             struct RvValue *out);
+  /**
+   * Writes `item` to user value slot `index` (below `ty->user_values`)
+   * on an instance of `ty`.
+   */
+  RvStatus (*set_user_value)(struct RvCx cx,
+                             struct RvValue value,
+                             const struct RvUserdataType *ty,
+                             uint32_t index,
+                             struct RvValue item);
+  /**
+   * Parses `json` as `json.decode` does (lists marked, `null` as
+   * `json.null`, up to 8,388,608 bytes and 127 levels), prefixing
+   * errors with `who`.
+   */
+  RvStatus (*from_json)(struct RvCx cx, struct RvStr who, struct RvStr json, struct RvValue *out);
+  /**
+   * Encodes `value` as `json.encode` does, reading through Engine views,
+   * and returns a Lua string in `out`, prefixing errors with `who`.
+   */
+  RvStatus (*to_json)(struct RvCx cx, struct RvStr who, struct RvValue value, struct RvValue *out);
+};
+
+/**
+ * Describes a Pack function passed to `new_function`. The Engine copies
+ * the name, so the struct need not outlive `new_function`.
+ */
+struct RvFunctionInfo {
+  /**
+   * The size of this struct in bytes: `sizeof(RvFunctionInfo)`.
+   */
+  uint32_t size;
+  /**
+   * Zero.
+   */
+  uint32_t reserved;
+  /**
+   * The function's name, such as `url.parse`, for error messages: at
+   * most `RV_MAX_LINE` bytes of UTF-8.
+   */
+  struct RvStr name;
+  /**
+   * The callback invoked when Lua calls the function.
+   */
+  RvStatus (*call)(struct RvCx cx,
+                   const struct RvLua *lua,
+                   void *data,
+                   const struct RvValue *args,
+                   size_t nargs);
+  /**
+   * Optional destructor for `data`; `None` (NULL in C) when `data`
+   * needs no freeing.
+   */
+  void (*drop_fn)(void *data);
+};
+
+/**
+ * The arguments of `RV_PACK_OPEN`: the Pack's id, its prelude
+ * environment table `env`, the `RvLua` call context and function table,
+ * and `refuse`.
+ */
+struct RvPackOpenArgs {
+  /**
+   * The size of this struct in bytes: `sizeof(RvPackOpenArgs)`.
+   */
+  uint32_t size;
+  /**
+   * Zero.
+   */
+  uint32_t reserved;
+  /**
+   * The Host's context for `refuse`. The Plugin never reads through it.
+   */
+  void *ctx;
+  /**
+   * The `RvLua` context for this `open` call.
+   */
+  struct RvCx lua_cx;
+  /**
+   * The Pack's id, the second segment of its name, such as `url`.
+   */
+  struct RvStr pack_id;
+  /**
+   * The Pack's prelude environment table (`RV_TABLE`): every field set
+   * on it becomes a global in the section VM once `open` and any
+   * `lua_prelude` return.
+   */
+  struct RvValue env;
+  /**
+   * The Engine's Lua API table, valid for the life of the process.
+   */
+  const struct RvLua *lua;
+  /**
+   * Declines to open the prelude, at most once, with a UTF-8 reason of
+   * at most `RV_MAX_LINE` bytes that a model can read; returns
+   * `RV_ERR_REFUSED`. The section entry fails.
+   */
+  RvStatus (*refuse)(void *ctx, struct RvStr reason);
+};
+
+/**
  * One call into a Plugin's entry point.
  */
 struct RvCall {
@@ -1014,15 +1524,16 @@ struct RvCall {
   /**
    * One run's instance of a Pack: NULL going into `RV_PACK_NEW`,
    * which sets it, that pointer on `RV_PACK_DELETE`,
-   * `RV_PACK_RENDER`, `RV_TOOL_CALL`, and `RV_TOOL_CANCEL`, and
-   * NULL otherwise.
+   * `RV_PACK_RENDER`, `RV_PACK_OPEN`, `RV_TOOL_CALL`, and
+   * `RV_TOOL_CANCEL`, and NULL otherwise.
    */
   void *pack_run;
   /**
    * The verb's own arguments: an `RvLoadArgs` for `RV_PLUGIN_LOAD`,
    * an `RvPackNewArgs` for `RV_PACK_NEW`, an `RvPackRenderArgs`
-   * for `RV_PACK_RENDER`, an `RvToolCallArgs` for `RV_TOOL_CALL`,
-   * and NULL for every other verb.
+   * for `RV_PACK_RENDER`, an `RvPackOpenArgs` for `RV_PACK_OPEN`,
+   * an `RvToolCallArgs` for `RV_TOOL_CALL`, and NULL for every other
+   * verb.
    */
   const void *args;
   /**
@@ -1039,20 +1550,40 @@ struct RvCall {
 #define RV_OK 0
 
 /**
+ * Lua raised an error, which the call now holds. `clear_error` in
+ * `RvLua` catches it; returning the status from a Pack callback raises
+ * it unchanged.
+ */
+#define RV_ERR_LUA 1
+
+/**
+ * The VM reached its memory limit or the run was canceled. It cannot be
+ * cleared, every later `RvLua` call with the same context returns it,
+ * and the Engine raises it when the Pack callback returns.
+ */
+#define RV_ERR_FATAL 2
+
+/**
+ * A value had the wrong `RvKind` for an `RvLua` call; nothing was
+ * raised in Lua.
+ */
+#define RV_ERR_TYPE 3
+
+/**
  * The caller broke the contract.
  */
 #define RV_ERR_MISUSE 4
 
 /**
- * The Plugin declined to load, to make a Pack instance, or to render a
- * Pack's tools; `refuse` returns it.
+ * The Plugin declined to load, to make a Pack instance, to render a
+ * Pack's tools, or to open a Pack's native prelude; `refuse` returns it.
  */
 #define RV_ERR_REFUSED 5
 
 /**
- * The Plugin cannot answer the call: it does not know the verb, it was
- * not built for the Host's version, or a struct is shorter than it
- * expects.
+ * The Plugin cannot answer the call: it does not know the verb, it has
+ * no native prelude for `RV_PACK_OPEN`, it was not built for the Host's
+ * version, or a struct is shorter than it expects.
  */
 #define RV_ERR_UNSUPPORTED 6
 
@@ -1107,6 +1638,11 @@ struct RvCall {
  * that will read them, and list the tools the model is shown.
  */
 #define RV_PACK_RENDER 7
+
+/**
+ * Run a Pack instance's native prelude in a section VM.
+ */
+#define RV_PACK_OPEN 8
 
 /**
  * The call succeeded, and its text may hold data an attacker can
@@ -1221,6 +1757,61 @@ struct RvCall {
  * A section's Lua script called the tool, with `tools.call`.
  */
 #define RV_CALLER_SCRIPT 1
+
+/**
+ * `nil`.
+ */
+#define RV_NIL 0
+
+/**
+ * A boolean: `0` for `false` and `1` for `true` in `payload`.
+ */
+#define RV_BOOLEAN 1
+
+/**
+ * A 64-bit signed integer (`payload as i64`).
+ */
+#define RV_INTEGER 2
+
+/**
+ * A 64-bit IEEE-754 float (`f64::from_bits(payload)`).
+ */
+#define RV_NUMBER 3
+
+/**
+ * `json.null`.
+ */
+#define RV_NULL 4
+
+/**
+ * A light userdata pointer (`payload as usize as *mut c_void`).
+ */
+#define RV_LIGHTUSERDATA 5
+
+/**
+ * A Lua string handle.
+ */
+#define RV_STRING 6
+
+/**
+ * A Lua table handle.
+ */
+#define RV_TABLE 7
+
+/**
+ * A Lua function handle.
+ */
+#define RV_FUNCTION 8
+
+/**
+ * A Lua userdata handle.
+ */
+#define RV_USERDATA 9
+
+/**
+ * A coroutine or any other Lua value handle: pass it on, never inspect it.
+ */
+#define RV_OPAQUE 10
 
 #ifdef __cplusplus
 extern "C" {
