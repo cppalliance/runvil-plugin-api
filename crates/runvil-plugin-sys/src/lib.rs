@@ -444,9 +444,11 @@ pub const RV_PACK_OPEN: RvVerb = 8;
 /// as [`RvVerb`] is.
 pub type RvResultKind = u32;
 /// The call succeeded, and its text may hold data an attacker can
-/// influence, such as the contents of a file or a web page. The Host marks
-/// such text before a model reads it. Zero, so a result that names no kind
-/// is treated with care.
+/// influence, such as the contents of a file or a web page. Untrusted
+/// (guard-nonce) marking is optional: it is available for Hosts and Packs
+/// that opt in, and is currently unused by the shipped Packs, which return
+/// [`RV_RESULT_TRUSTED`]. When used, the Host marks the text before a model
+/// reads it. Zero, so a result that names no kind is treated with care.
 pub const RV_RESULT_UNTRUSTED: RvResultKind = 0;
 /// The call succeeded, and the Plugin vouches for every byte of its text.
 pub const RV_RESULT_TRUSTED: RvResultKind = 1;

@@ -334,8 +334,12 @@ impl ToolOutput {
     }
 
     /// An output that may hold data an attacker can influence, such as
-    /// the contents of a file or a web page. The Host marks it before a
-    /// model reads it.
+    /// the contents of a file or a web page.
+    ///
+    /// Untrusted (guard-nonce) marking is optional: it is available for
+    /// Hosts and Packs that opt in, and is currently unused by the shipped
+    /// Packs, which return [`ToolOutput::trusted`]. When used, the Host
+    /// marks the text before a model reads it.
     #[must_use]
     pub fn untrusted(text: impl Into<String>) -> ToolOutput {
         ToolOutput {
