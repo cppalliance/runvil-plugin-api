@@ -3,7 +3,7 @@
 //! [`entry`](crate::entry) can check a Plugin's constants when it is
 //! compiled.
 
-use runvil_plugin_sys::{RV_MAX_LINE, RV_MAX_NAME};
+use runvil_plugin_sys::{RV_MAX_LINE, RV_MAX_NAME, RV_MAX_TOOL_TEXT};
 
 /// Whether `name` is one name segment the Harness accepts: 1 to 64 bytes
 /// of lowercase ASCII letters, digits, `-`, `_`, and `.`.
@@ -66,6 +66,11 @@ pub(crate) const fn is_valid_version(version: &str) -> bool {
 /// most 1024 bytes with no control character. It may be empty.
 pub(crate) const fn is_valid_description(description: &str) -> bool {
     description.len() <= RV_MAX_LINE && !has_control(description)
+}
+
+/// Whether `lua_prelude` fits within the contract's 65536-byte limit.
+pub(crate) const fn is_valid_lua_prelude(lua_prelude: &str) -> bool {
+    lua_prelude.len() <= RV_MAX_TOOL_TEXT
 }
 
 /// Whether `text` holds a control character, which `char::is_control`

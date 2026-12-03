@@ -139,6 +139,7 @@
 
 mod entry;
 mod file;
+mod lua;
 mod names;
 mod pack;
 #[cfg(any(test, feature = "test-support"))]
@@ -148,6 +149,7 @@ mod tool_info;
 
 pub use entry::entry;
 pub use file::{DirEntry, FileError, FileErrorKind, FileFuture, FileType, Stat};
+pub use lua::{LuaError, LuaKind, LuaPrelude, LuaValue, drop_userdata};
 pub use pack::{BoxFuture, Pack, PackInfo, RenderContext};
 pub use runvil_plugin_sys as sys;
 pub use tool::{Caller, NextStep, ToolCall, ToolError, ToolErrorKind, ToolOutput, next_step};

@@ -93,9 +93,13 @@ unsafe fn describe<P: Plugin>(args: &RvLoadArgs) -> RvStatus {
             reserved: 0,
             name: rv_str(pack.name),
             description: rv_str(pack.description),
-            lua_prelude: RvStr {
-                ptr: core::ptr::null(),
-                len: 0,
+            lua_prelude: if pack.lua_prelude.is_empty() {
+                RvStr {
+                    ptr: core::ptr::null(),
+                    len: 0,
+                }
+            } else {
+                rv_str(pack.lua_prelude)
             },
         };
         // SAFETY: as above.
@@ -228,7 +232,9 @@ mod tests {
         const NAME: &'static str = "two-packs";
         const VERSION: &'static str = "1";
         const PACKS: &'static [PackInfo] = &[
-            PackInfo::new("acme/url").description("Fetch and search the web"),
+            PackInfo::new("acme/url")
+                .description("Fetch and search the web")
+                .lua_prelude("url = {}"),
             PackInfo::new("acme/mail"),
         ];
 
@@ -355,14 +361,23 @@ mod tests {
     #[test]
     fn a_plugin_inserts_each_of_its_packs_in_order() {
         let loaded = testing::load::<TwoPacks>().unwrap();
-        let packs: Vec<(&str, &str)> = loaded
+        let packs: Vec<(&str, &str, &str)> = loaded
             .packs()
             .iter()
-            .map(|pack| (pack.name.as_str(), pack.description.as_str()))
+            .map(|pack| {
+                (
+                    pack.name.as_str(),
+                    pack.description.as_str(),
+                    pack.lua_prelude.as_str(),
+                )
+            })
             .collect();
         assert_eq!(
             packs,
-            [("acme/url", "Fetch and search the web"), ("acme/mail", "")]
+            [
+                ("acme/url", "Fetch and search the web", "url = {}"),
+                ("acme/mail", "", "")
+            ]
         );
     }
 

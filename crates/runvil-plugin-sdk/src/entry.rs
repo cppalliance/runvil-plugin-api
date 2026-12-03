@@ -15,12 +15,13 @@ use std::panic::{self, AssertUnwindSafe};
 use std::slice;
 
 use runvil_plugin_sys::{
-    RV_ERR_MISUSE, RV_ERR_UNSUPPORTED, RV_PACK_DELETE, RV_PACK_NEW, RV_PACK_RENDER, RV_PLUGIN_LOAD,
-    RV_PLUGIN_UNLOAD, RV_TOOL_CALL, RV_TOOL_CANCEL, RvCall, RvStatus, RvStr,
+    RV_ERR_MISUSE, RV_ERR_UNSUPPORTED, RV_PACK_DELETE, RV_PACK_NEW, RV_PACK_OPEN, RV_PACK_RENDER,
+    RV_PLUGIN_LOAD, RV_PLUGIN_UNLOAD, RV_TOOL_CALL, RV_TOOL_CANCEL, RvCall, RvStatus, RvStr,
 };
 
 use crate::names::{
-    is_valid_description, is_valid_name, is_valid_pack_name, is_valid_version, same,
+    is_valid_description, is_valid_lua_prelude, is_valid_name, is_valid_pack_name,
+    is_valid_version, same,
 };
 use crate::{Plugin, Refusal};
 
@@ -86,6 +87,7 @@ pub unsafe extern "C" fn entry<P: Plugin>(call: *mut RvCall) -> RvStatus {
             RV_PACK_NEW => pack::new::<P>(call),
             RV_PACK_DELETE => pack::delete(call),
             RV_PACK_RENDER => pack::render(call),
+            RV_PACK_OPEN => pack::open(call),
             RV_TOOL_CALL => tool::step(call),
             RV_TOOL_CANCEL => tool::cancel(call),
             _ => RV_ERR_UNSUPPORTED,
@@ -114,6 +116,10 @@ const fn check_constants<P: Plugin>() {
         assert!(
             is_valid_description(pack.description),
             "each description in Plugin::PACKS must be at most 1024 bytes with no control characters"
+        );
+        assert!(
+            is_valid_lua_prelude(pack.lua_prelude),
+            "each lua_prelude in Plugin::PACKS must be at most 65536 bytes"
         );
         let mut earlier = 0;
         while earlier < at {
@@ -190,12 +196,12 @@ unsafe fn refuse(
 
 /// Runs `f`, which drops something the Plugin owns, and keeps a panic in
 /// it from unwinding across the C boundary.
-fn contain(f: impl FnOnce()) {
+pub(crate) fn contain(f: impl FnOnce()) {
     let _panicked = panic::catch_unwind(AssertUnwindSafe(f));
 }
 
 /// The text of a panic's payload, when it has one.
-fn panic_message(payload: &(dyn Any + Send)) -> &str {
+pub(crate) fn panic_message(payload: &(dyn Any + Send)) -> &str {
     if let Some(message) = payload.downcast_ref::<&str>() {
         message
     } else if let Some(message) = payload.downcast_ref::<String>() {
