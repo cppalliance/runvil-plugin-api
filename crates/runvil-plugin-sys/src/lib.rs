@@ -328,8 +328,8 @@
 //!   run was canceled. It cannot be cleared, every later [`RvLua`] call
 //!   with the same context returns it, and the Engine raises it when the
 //!   Pack callback returns.
-//! - [`RV_ERR_TYPE`] (3) means a value had the wrong [`RvKind`] for an
-//!   [`RvLua`] call; nothing was raised in Lua.
+//! - [`RV_ERR_TYPE`] (3) means a value had the wrong [`RvKind`] or
+//!   [`RvUserdataType`] for an [`RvLua`] call; nothing was raised in Lua.
 //! - [`RV_ERR_MISUSE`] (4) means the caller broke the contract.
 //! - [`RV_ERR_REFUSED`] (5) means the Plugin declined: to load, to make a
 //!   Pack instance, to render a Pack's tools, or to open a Pack's native
@@ -396,8 +396,8 @@ pub const RV_ERR_LUA: RvStatus = 1;
 /// cleared, every later [`RvLua`] call with the same context returns it,
 /// and the Engine raises it when the Pack callback returns.
 pub const RV_ERR_FATAL: RvStatus = 2;
-/// A value had the wrong [`RvKind`] for an [`RvLua`] call; nothing was
-/// raised in Lua.
+/// A value had the wrong [`RvKind`] or [`RvUserdataType`] for an [`RvLua`]
+/// call; nothing was raised in Lua.
 pub const RV_ERR_TYPE: RvStatus = 3;
 /// The caller broke the contract.
 pub const RV_ERR_MISUSE: RvStatus = 4;
@@ -1147,8 +1147,9 @@ pub type RvFunction = unsafe extern "C" fn(
 ) -> RvStatus;
 
 /// Frees Pack data attached to a function or userdata instance. It runs
-/// once, when Lua collects the owner or the VM closes, and receives no
-/// context and may not call [`RvLua`]. It must not unwind.
+/// once: if `new_function` or `new_userdata` registration fails, or, after
+/// successful registration, when Lua collects the owner or the VM closes.
+/// It receives no context, may not call [`RvLua`], and must not unwind.
 pub type RvDrop = unsafe extern "C" fn(data: *mut c_void);
 
 /// The Lua API table the Host lends to [`RV_PACK_OPEN`] and to every
@@ -1224,7 +1225,9 @@ pub struct RvLua {
     /// refusing any metatable holding `__gc`, `__mode`, or `__close`.
     pub set_metatable:
         unsafe extern "C" fn(cx: RvCx, table: RvValue, metatable: RvValue) -> RvStatus,
-    /// `rawequal(a, b)`: identity for handles, value for scalars.
+    /// `rawequal(a, b)` without metamethods: byte equality for strings,
+    /// value equality for scalars, and object identity for tables,
+    /// functions, userdata, and opaque handles.
     pub raw_equal:
         unsafe extern "C" fn(cx: RvCx, a: RvValue, b: RvValue, out: *mut u32) -> RvStatus,
     /// Captures a table's keys once in the Engine's deterministic `pairs`

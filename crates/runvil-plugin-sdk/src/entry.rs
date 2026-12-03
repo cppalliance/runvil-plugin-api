@@ -195,9 +195,13 @@ unsafe fn refuse(
 }
 
 /// Runs `f`, which drops something the Plugin owns, and keeps a panic in
-/// it from unwinding across the C boundary.
+/// it from unwinding across the C boundary. If `f` panics, the panic
+/// payload itself is forgotten so a destructor on the payload that also
+/// panics cannot unwind out of `contain`.
 pub(crate) fn contain(f: impl FnOnce()) {
-    let _panicked = panic::catch_unwind(AssertUnwindSafe(f));
+    if let Err(payload) = panic::catch_unwind(AssertUnwindSafe(f)) {
+        std::mem::forget(payload);
+    }
 }
 
 /// The text of a panic's payload, when it has one.

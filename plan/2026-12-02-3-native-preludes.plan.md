@@ -67,7 +67,7 @@ flowchart TD
   - A Pack with no native prelude answers `RV_PACK_OPEN` with `RV_ERR_UNSUPPORTED` (matching `RV_PACK_RENDER`), which the loader treats as a no-op.
 - **`RvPackInfo` & `RvPackOpenArgs`**:
   - Append `pub lua_prelude: RvStr` to `RvPackInfo` (empty `{NULL, 0}` when unset, capped at `RV_MAX_TOOL_TEXT = 65_536` bytes of UTF-8; size grows from 40 to 56 bytes on 64-bit).
-  - `RvPackOpenArgs { size: u32, reserved: u32, ctx: *mut c_void, pack_id: RvStr, env: RvValue, lua: *const RvLua, refuse: unsafe extern "C" fn(ctx: *mut c_void, reason: RvStr) -> RvStatus }`.
+  - `RvPackOpenArgs { size: u32, reserved: u32, ctx: *mut c_void, lua_cx: RvCx, pack_id: RvStr, env: RvValue, lua: *const RvLua, refuse: unsafe extern "C" fn(ctx: *mut c_void, reason: RvStr) -> RvStatus }`.
 - **Flat 16-byte `RvValue` (zero `union` / zero `unsafe` in `runvil-plugin-sys`)**:
   - `#[repr(C)] pub struct RvValue { pub kind: RvKind, pub reserved: u32, pub payload: u64 }`.
   - `RvKind`: `RV_NIL = 0`, `RV_BOOLEAN = 1` (`0` or `1`), `RV_INTEGER = 2` (`payload as i64`), `RV_NUMBER = 3` (`f64::from_bits(payload)`), `RV_NULL = 4` (`json.null`), `RV_LIGHTUSERDATA = 5` (`payload as usize as *mut c_void`), `RV_STRING = 6`, `RV_TABLE = 7`, `RV_FUNCTION = 8`, `RV_USERDATA = 9`, `RV_OPAQUE = 10`.

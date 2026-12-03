@@ -88,6 +88,7 @@ impl LuaKind {
 /// userdata) sit in place. Strings, tables, functions, and userdata hold
 /// an Engine-checked handle valid until the call returns or
 /// [`LuaPrelude::release_to`] releases it.
+#[repr(transparent)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct LuaValue<'a> {
     raw: RvValue,
@@ -449,13 +450,12 @@ impl<'a> LuaPrelude<'a> {
         Ok(LuaValue::from_raw(out))
     }
 
-    /// Borrows the byte slice of a Lua string handle, valid while `string`
-    /// remains live in this call's arena.
+    /// Copies the bytes of a Lua string handle into an owned `Vec<u8>`.
     ///
     /// # Errors
     /// Returns [`LuaError`] (`RV_ERR_TYPE`) when `string` is not an
     /// `RV_STRING`.
-    pub fn string_bytes(&self, string: LuaValue<'a>) -> Result<&'a [u8], LuaError> {
+    pub fn string_bytes(&self, string: LuaValue<'a>) -> Result<Vec<u8>, LuaError> {
         let mut out = RvBytes {
             ptr: ptr::null(),
             len: 0,
@@ -464,21 +464,21 @@ impl<'a> LuaPrelude<'a> {
         let status = unsafe { (self.lua.string_bytes)(self.cx, string.raw(), &raw mut out) };
         self.check(status)?;
         if out.len == 0 || out.ptr.is_null() {
-            return Ok(&[]);
+            return Ok(Vec::new());
         }
-        // SAFETY: the Engine keeps the string's bytes valid while its
-        // handle is live in `'a`.
-        Ok(unsafe { slice::from_raw_parts(out.ptr, out.len) })
+        // SAFETY: the Engine keeps the string's bytes valid for the
+        // duration of this call while `string` is live.
+        Ok(unsafe { slice::from_raw_parts(out.ptr, out.len) }.to_vec())
     }
 
-    /// Borrows a Lua string as UTF-8 text.
+    /// Copies a Lua string handle as an owned UTF-8 `String`.
     ///
     /// # Errors
     /// Returns [`LuaError`] when `string` is not a string or is not valid
     /// UTF-8.
-    pub fn string_str(&self, string: LuaValue<'a>) -> Result<&'a str, LuaError> {
+    pub fn string_str(&self, string: LuaValue<'a>) -> Result<String, LuaError> {
         let bytes = self.string_bytes(string)?;
-        std::str::from_utf8(bytes).map_err(|_| LuaError::new("string is not valid UTF-8"))
+        String::from_utf8(bytes).map_err(|_| LuaError::new("string is not valid UTF-8"))
     }
 
     /// Creates a new Lua table, marking it as a list when `is_list` is

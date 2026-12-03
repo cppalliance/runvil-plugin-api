@@ -825,6 +825,15 @@ mod tests {
         SetsField,
         RaisesError,
         Panics,
+        PanicsWithRecursiveBomb,
+    }
+
+    struct RecursiveBomb;
+
+    impl Drop for RecursiveBomb {
+        fn drop(&mut self) {
+            std::panic::panic_any(RecursiveBomb);
+        }
     }
 
     impl Pack for Opens {
@@ -843,13 +852,17 @@ mod tests {
             pack_id: &str,
         ) -> Result<(), LuaError> {
             match self {
-                Opens::Default => Ok(()),
+                Opens::Default => {
+                    let _ = (lua, env, pack_id);
+                    Err(LuaError::from_status(RV_ERR_UNSUPPORTED, ""))
+                }
                 Opens::SetsField => {
                     let s = lua.new_string(pack_id.as_bytes())?;
                     lua.set_field(env, "id", s)
                 }
                 Opens::RaisesError => Err(LuaError::new("bad prelude setup")),
                 Opens::Panics => panic!("open boom"),
+                Opens::PanicsWithRecursiveBomb => std::panic::panic_any(RecursiveBomb),
             }
         }
     }
@@ -1111,10 +1124,11 @@ mod tests {
     #[test]
     fn open_runs_sets_fields_raises_errors_and_contains_panics() {
         for (pack, expected) in [
-            (Opens::Default, RV_OK),
+            (Opens::Default, RV_ERR_UNSUPPORTED),
             (Opens::SetsField, RV_OK),
             (Opens::RaisesError, RV_ERR_LUA),
             (Opens::Panics, RV_ERR_REFUSED),
+            (Opens::PanicsWithRecursiveBomb, RV_ERR_REFUSED),
         ] {
             let mut recorder = Recorder::default();
             let args = RvPackOpenArgs {
@@ -1152,6 +1166,14 @@ mod tests {
                 assert_eq!(
                     recorder.refusals,
                     ["the Pack panicked while opening its prelude: open boom"]
+                );
+            }
+            if matches!(pack, Opens::PanicsWithRecursiveBomb) {
+                assert_eq!(
+                    recorder.refusals,
+                    [
+                        "the Pack panicked while opening its prelude: a panic payload that is not text"
+                    ]
                 );
             }
         }

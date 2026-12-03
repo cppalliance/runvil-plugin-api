@@ -333,8 +333,8 @@
  *   run was canceled. It cannot be cleared, every later `RvLua` call
  *   with the same context returns it, and the Engine raises it when the
  *   Pack callback returns.
- * - `RV_ERR_TYPE` (3) means a value had the wrong `RvKind` for an
- *   `RvLua` call; nothing was raised in Lua.
+ * - `RV_ERR_TYPE` (3) means a value had the wrong `RvKind` or
+ *   `RvUserdataType` for an `RvLua` call; nothing was raised in Lua.
  * - `RV_ERR_MISUSE` (4) means the caller broke the contract.
  * - `RV_ERR_REFUSED` (5) means the Plugin declined: to load, to make a
  *   Pack instance, to render a Pack's tools, or to open a Pack's native
@@ -1335,7 +1335,9 @@ struct RvLua {
    */
   RvStatus (*set_metatable)(struct RvCx cx, struct RvValue table, struct RvValue metatable);
   /**
-   * `rawequal(a, b)`: identity for handles, value for scalars.
+   * `rawequal(a, b)` without metamethods: byte equality for strings,
+   * value equality for scalars, and object identity for tables,
+   * functions, userdata, and opaque handles.
    */
   RvStatus (*raw_equal)(struct RvCx cx, struct RvValue a, struct RvValue b, uint32_t *out);
   /**
@@ -1564,8 +1566,8 @@ struct RvCall {
 #define RV_ERR_FATAL 2
 
 /**
- * A value had the wrong `RvKind` for an `RvLua` call; nothing was
- * raised in Lua.
+ * A value had the wrong `RvKind` or `RvUserdataType` for an `RvLua`
+ * call; nothing was raised in Lua.
  */
 #define RV_ERR_TYPE 3
 
