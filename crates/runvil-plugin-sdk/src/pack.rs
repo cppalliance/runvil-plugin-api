@@ -4,6 +4,7 @@
 use std::future::Future;
 use std::pin::Pin;
 
+use crate::lua::{LuaError, LuaPrelude, LuaValue};
 use crate::tool::{ToolCall, ToolError, ToolOutput};
 use crate::{Refusal, ToolInfo};
 
@@ -29,15 +30,19 @@ pub struct PackInfo {
     /// One line saying what the Pack offers: at most 1024 bytes with no
     /// control characters. Empty unless set.
     pub description: &'static str,
+    /// Optional Lua source run after [`Pack::open`] in the Pack's prelude
+    /// environment, at most 65536 bytes. Empty unless set.
+    pub lua_prelude: &'static str,
 }
 
 impl PackInfo {
-    /// Names the Pack `name`, with an empty description.
+    /// Names the Pack `name`, with an empty description and no Lua prelude.
     #[must_use]
     pub const fn new(name: &'static str) -> PackInfo {
         PackInfo {
             name,
             description: "",
+            lua_prelude: "",
         }
     }
 
@@ -46,6 +51,16 @@ impl PackInfo {
     pub const fn description(self, description: &'static str) -> PackInfo {
         PackInfo {
             description,
+            ..self
+        }
+    }
+
+    /// Sets the Lua source run after [`Pack::open`] in each section VM of a
+    /// prompt that declares the Pack.
+    #[must_use]
+    pub const fn lua_prelude(self, lua_prelude: &'static str) -> PackInfo {
+        PackInfo {
+            lua_prelude,
             ..self
         }
     }
@@ -150,6 +165,26 @@ pub trait Pack: Send + Sync + 'static {
     ) -> Result<Vec<ToolInfo>, Refusal> {
         let _ = cx;
         Ok(offered)
+    }
+
+    /// Runs the Pack's native prelude in a section VM of a prompt that
+    /// declares the Pack under `uses:`.
+    ///
+    /// Every field set on `env` (the Pack's prelude environment table)
+    /// becomes a global in the section VM once this method and any
+    /// [`PackInfo::lua_prelude`] finish. The default does nothing.
+    ///
+    /// # Errors
+    /// Returns a [`LuaError`] when a Lua operation fails or the prelude
+    /// raises an error.
+    fn open<'a>(
+        &self,
+        lua: &LuaPrelude<'a>,
+        env: LuaValue<'a>,
+        pack_id: &str,
+    ) -> Result<(), LuaError> {
+        let _ = (lua, env, pack_id);
+        Ok(())
     }
 }
 

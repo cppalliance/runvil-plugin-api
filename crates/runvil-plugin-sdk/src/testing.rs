@@ -286,6 +286,8 @@ pub struct InsertedPack {
     pub name: String,
     /// The line saying what the Pack offers.
     pub description: String,
+    /// The optional Lua source run after `RV_PACK_OPEN`, empty when unset.
+    pub lua_prelude: String,
 }
 
 /// One run's instance of a Pack. Dropping it sends `RV_PACK_DELETE`. It

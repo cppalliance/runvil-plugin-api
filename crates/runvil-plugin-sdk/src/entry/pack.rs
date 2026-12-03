@@ -8,11 +8,12 @@ use std::panic::{self, AssertUnwindSafe};
 use std::slice;
 
 use runvil_plugin_sys::{
-    RV_ERR_MISUSE, RV_ERR_UNSUPPORTED, RV_OK, RvCall, RvPackNewArgs, RvPackRenderArgs, RvStatus,
-    RvToolInfo,
+    RV_ERR_MISUSE, RV_ERR_UNSUPPORTED, RV_OK, RV_TABLE, RvCall, RvLua, RvPackNewArgs,
+    RvPackOpenArgs, RvPackRenderArgs, RvStatus, RvToolInfo,
 };
 
 use super::{args, contain, panic_message, read_str, refuse, rv_str, size_field};
+use crate::lua::{LuaPrelude, LuaValue};
 use crate::pack::PackRun;
 use crate::{Pack, Plugin, Refusal, RenderContext, ToolInfo};
 
@@ -196,6 +197,58 @@ unsafe fn copy_tool(info: &RvToolInfo) -> Result<ToolInfo, RvStatus> {
     serde_json::from_str::<ToolInfo>(json).map_err(|_| RV_ERR_MISUSE)
 }
 
+/// Answers `RV_PACK_OPEN`: checks the Pack instance, the arguments, and
+/// the `RvLua` table, and calls [`Pack::open`]. A panic becomes a refusal
+/// through `args.refuse`.
+///
+/// # Safety
+/// `call` points to a whole `RvCall` whose `pack_run` is NULL or the
+/// pointer [`new`] set, not yet deleted, and whose `args` is NULL or an
+/// `RvPackOpenArgs` that follows the contract.
+pub(super) unsafe fn open(call: *mut RvCall) -> RvStatus {
+    // SAFETY: the caller makes `call` point to a whole `RvCall`, and the
+    // Host deletes the instance only after this call returns.
+    let Some(pack) = (unsafe { pack_of((*call).pack_run) }) else {
+        return RV_ERR_MISUSE;
+    };
+    // SAFETY: for this verb `args` is NULL or an `RvPackOpenArgs`.
+    let args = match unsafe { args::<RvPackOpenArgs>(call) } {
+        Ok(args) => args,
+        Err(status) => return status,
+    };
+    if args.lua.is_null() || !args.lua.is_aligned() {
+        return RV_ERR_MISUSE;
+    }
+    // SAFETY: `args.lua` is non-NULL and aligned; `size` is its first field.
+    let lua_size = unsafe { args.lua.cast::<u32>().read() };
+    if (lua_size as usize) < size_of::<RvLua>() {
+        return RV_ERR_UNSUPPORTED;
+    }
+    if args.env.kind != RV_TABLE {
+        return RV_ERR_MISUSE;
+    }
+    // SAFETY: the Host keeps `pack_id` valid for the call.
+    let Some(pack_id) = (unsafe { read_str(args.pack_id) }) else {
+        return RV_ERR_MISUSE;
+    };
+    // SAFETY: `args.lua` is whole and valid for the call.
+    let lua = unsafe { LuaPrelude::from_raw(args.lua_cx, args.lua) };
+    let env = LuaValue::from_raw(args.env);
+    let opened = panic::catch_unwind(AssertUnwindSafe(|| pack.open(&lua, env, pack_id)));
+    match opened {
+        Ok(result) => lua.finish(result),
+        Err(payload) => {
+            let refusal = Refusal::new(format!(
+                "the Pack panicked while opening its prelude: {}",
+                panic_message(&*payload)
+            ));
+            contain(move || drop(payload));
+            // SAFETY: `args` belongs to the open call.
+            unsafe { refuse(args.refuse, args.ctx, &refusal) }
+        }
+    }
+}
+
 /// Answers `RV_PACK_DELETE`: drops the instance `RV_PACK_NEW` set,
 /// containing a panic in its `Drop`.
 ///
@@ -237,13 +290,16 @@ mod tests {
     use std::sync::atomic::{AtomicIsize, Ordering};
 
     use runvil_plugin_sys::{
-        RV_ERR_MISUSE, RV_ERR_REFUSED, RV_ERR_UNSUPPORTED, RV_OK, RV_PACK_DELETE, RV_PACK_NEW,
-        RV_PACK_RENDER, RvCall, RvPackRenderArgs, RvStatus, RvStr, RvToolInfo,
+        RV_ERR_LUA, RV_ERR_MISUSE, RV_ERR_REFUSED, RV_ERR_UNSUPPORTED, RV_OK, RV_PACK_DELETE,
+        RV_PACK_NEW, RV_PACK_OPEN, RV_PACK_RENDER, RV_STRING, RV_TABLE, RvBytes, RvCall, RvCx,
+        RvIter, RvLua, RvMark, RvPackOpenArgs, RvPackRenderArgs, RvStatus, RvStr, RvToolInfo,
+        RvUserdataType, RvValue,
     };
     use serde_json::{Value, json};
 
     use super::PackRun;
     use crate::entry::{entry, read_str, rv_str, size_field};
+    use crate::lua::{LuaError, LuaPrelude, LuaValue};
     use crate::testing::{self, Failure};
     use crate::{
         BoxFuture, Pack, PackInfo, Plugin, Refusal, RenderContext, ToolCall, ToolError, ToolInfo,
@@ -746,7 +802,7 @@ mod tests {
 
     #[test]
     fn a_pack_verb_without_its_instance_is_a_misuse() {
-        for verb in [RV_PACK_NEW, RV_PACK_DELETE] {
+        for verb in [RV_PACK_NEW, RV_PACK_DELETE, RV_PACK_OPEN] {
             let mut call = RvCall {
                 size: size_field::<RvCall>(),
                 verb,
@@ -759,6 +815,345 @@ mod tests {
             // SAFETY: the entry point checks the instance pointer each
             // verb needs before it reads anything else.
             assert_eq!(unsafe { entry::<Maker>(&raw mut call) }, RV_ERR_MISUSE);
+        }
+    }
+
+    /// What a Pack's `open` does in the `RV_PACK_OPEN` tests.
+    #[derive(Clone, Copy)]
+    enum Opens {
+        Default,
+        SetsField,
+        RaisesError,
+        Panics,
+    }
+
+    impl Pack for Opens {
+        fn tools(&self) -> Vec<ToolInfo> {
+            Vec::new()
+        }
+
+        fn call<'a>(&'a self, _call: ToolCall<'a>) -> BoxFuture<'a, Result<ToolOutput, ToolError>> {
+            uncalled()
+        }
+
+        fn open<'a>(
+            &self,
+            lua: &LuaPrelude<'a>,
+            env: LuaValue<'a>,
+            pack_id: &str,
+        ) -> Result<(), LuaError> {
+            match self {
+                Opens::Default => Ok(()),
+                Opens::SetsField => {
+                    let s = lua.new_string(pack_id.as_bytes())?;
+                    lua.set_field(env, "id", s)
+                }
+                Opens::RaisesError => Err(LuaError::new("bad prelude setup")),
+                Opens::Panics => panic!("open boom"),
+            }
+        }
+    }
+
+    unsafe extern "C" fn stub_raise(_cx: RvCx, _msg: RvStr) -> RvStatus {
+        RV_ERR_LUA
+    }
+    unsafe extern "C" fn stub_error_message(_cx: RvCx, out: *mut RvStr) -> RvStatus {
+        // SAFETY: `out` is a writable pointer in the caller's stack frame.
+        unsafe { *out = rv_str("stub error") };
+        RV_OK
+    }
+    unsafe extern "C" fn stub_clear(_cx: RvCx) -> RvStatus {
+        RV_OK
+    }
+    unsafe extern "C" fn stub_mark(_cx: RvCx, out: *mut RvMark) -> RvStatus {
+        // SAFETY: `out` is a writable pointer in the caller's stack frame.
+        unsafe { *out = RvMark { bits: 1 } };
+        RV_OK
+    }
+    unsafe extern "C" fn stub_release(_cx: RvCx, _mark: RvMark) -> RvStatus {
+        RV_OK
+    }
+    unsafe extern "C" fn stub_new_string(
+        _cx: RvCx,
+        _bytes: RvBytes,
+        out: *mut RvValue,
+    ) -> RvStatus {
+        // SAFETY: `out` is a writable pointer in the caller's stack frame.
+        unsafe {
+            *out = RvValue {
+                kind: RV_STRING,
+                reserved: 0,
+                payload: 10,
+            };
+        }
+        RV_OK
+    }
+    unsafe extern "C" fn stub_string_bytes(
+        _cx: RvCx,
+        _string: RvValue,
+        _out: *mut RvBytes,
+    ) -> RvStatus {
+        RV_OK
+    }
+    unsafe extern "C" fn stub_new_table(
+        _cx: RvCx,
+        _l: u32,
+        _f: u32,
+        _flags: u32,
+        out: *mut RvValue,
+    ) -> RvStatus {
+        // SAFETY: `out` is a writable pointer in the caller's stack frame.
+        unsafe {
+            *out = RvValue {
+                kind: RV_TABLE,
+                reserved: 0,
+                payload: 20,
+            };
+        }
+        RV_OK
+    }
+    unsafe extern "C" fn stub_table_op(_cx: RvCx, _t: RvValue) -> RvStatus {
+        RV_OK
+    }
+    unsafe extern "C" fn stub_is_list(_cx: RvCx, _v: RvValue, out: *mut u32) -> RvStatus {
+        // SAFETY: `out` is a writable pointer in the caller's stack frame.
+        unsafe { *out = 0 };
+        RV_OK
+    }
+    unsafe extern "C" fn stub_get(
+        _cx: RvCx,
+        _o: RvValue,
+        _k: RvValue,
+        out: *mut RvValue,
+    ) -> RvStatus {
+        // SAFETY: `out` is a writable pointer in the caller's stack frame.
+        unsafe { *out = LuaValue::nil().raw() };
+        RV_OK
+    }
+    unsafe extern "C" fn stub_get_field(
+        _cx: RvCx,
+        _o: RvValue,
+        _n: RvStr,
+        out: *mut RvValue,
+    ) -> RvStatus {
+        // SAFETY: `out` is a writable pointer in the caller's stack frame.
+        unsafe { *out = LuaValue::nil().raw() };
+        RV_OK
+    }
+    unsafe extern "C" fn stub_set(_cx: RvCx, _o: RvValue, _k: RvValue, _v: RvValue) -> RvStatus {
+        RV_OK
+    }
+    unsafe extern "C" fn stub_set_field(
+        _cx: RvCx,
+        _o: RvValue,
+        _n: RvStr,
+        _v: RvValue,
+    ) -> RvStatus {
+        RV_OK
+    }
+    unsafe extern "C" fn stub_raw_len(_cx: RvCx, _t: RvValue, out: *mut i64) -> RvStatus {
+        // SAFETY: `out` is a writable pointer in the caller's stack frame.
+        unsafe { *out = 0 };
+        RV_OK
+    }
+    unsafe extern "C" fn stub_set_mt(_cx: RvCx, _t: RvValue, _mt: RvValue) -> RvStatus {
+        RV_OK
+    }
+    unsafe extern "C" fn stub_raw_eq(
+        _cx: RvCx,
+        _a: RvValue,
+        _b: RvValue,
+        out: *mut u32,
+    ) -> RvStatus {
+        // SAFETY: `out` is a writable pointer in the caller's stack frame.
+        unsafe { *out = 0 };
+        RV_OK
+    }
+    unsafe extern "C" fn stub_iter_begin(_cx: RvCx, _t: RvValue, out: *mut RvIter) -> RvStatus {
+        // SAFETY: `out` is a writable pointer in the caller's stack frame.
+        unsafe { *out = RvIter { bits: 1 } };
+        RV_OK
+    }
+    unsafe extern "C" fn stub_iter_next(
+        _cx: RvCx,
+        _i: RvIter,
+        _k: *mut RvValue,
+        _v: *mut RvValue,
+        done: *mut u32,
+    ) -> RvStatus {
+        // SAFETY: `done` is a writable pointer in the caller's stack frame.
+        unsafe { *done = 1 };
+        RV_OK
+    }
+    unsafe extern "C" fn stub_new_fn(
+        _cx: RvCx,
+        _info: *const runvil_plugin_sys::RvFunctionInfo,
+        _data: *mut c_void,
+        out: *mut RvValue,
+    ) -> RvStatus {
+        // SAFETY: `out` is a writable pointer in the caller's stack frame.
+        unsafe { *out = LuaValue::nil().raw() };
+        RV_OK
+    }
+    unsafe extern "C" fn stub_call(
+        _cx: RvCx,
+        _c: RvValue,
+        _a: *const RvValue,
+        _na: usize,
+        _r: *mut RvValue,
+        _nr: usize,
+    ) -> RvStatus {
+        RV_OK
+    }
+    unsafe extern "C" fn stub_return_values(
+        _cx: RvCx,
+        _v: *const RvValue,
+        _count: usize,
+    ) -> RvStatus {
+        RV_OK
+    }
+    unsafe extern "C" fn stub_new_ud(
+        _cx: RvCx,
+        _ty: *const RvUserdataType,
+        _data: *mut c_void,
+        out: *mut RvValue,
+    ) -> RvStatus {
+        // SAFETY: `out` is a writable pointer in the caller's stack frame.
+        unsafe { *out = LuaValue::nil().raw() };
+        RV_OK
+    }
+    unsafe extern "C" fn stub_ud_data(
+        _cx: RvCx,
+        _v: RvValue,
+        _ty: *const RvUserdataType,
+        out: *mut *mut c_void,
+    ) -> RvStatus {
+        // SAFETY: `out` is a writable pointer in the caller's stack frame.
+        unsafe { *out = ptr::null_mut() };
+        RV_OK
+    }
+    unsafe extern "C" fn stub_get_uv(
+        _cx: RvCx,
+        _v: RvValue,
+        _ty: *const RvUserdataType,
+        _idx: u32,
+        out: *mut RvValue,
+    ) -> RvStatus {
+        // SAFETY: `out` is a writable pointer in the caller's stack frame.
+        unsafe { *out = LuaValue::nil().raw() };
+        RV_OK
+    }
+    unsafe extern "C" fn stub_set_uv(
+        _cx: RvCx,
+        _v: RvValue,
+        _ty: *const RvUserdataType,
+        _idx: u32,
+        _item: RvValue,
+    ) -> RvStatus {
+        RV_OK
+    }
+    unsafe extern "C" fn stub_from_json(
+        _cx: RvCx,
+        _who: RvStr,
+        _json: RvStr,
+        out: *mut RvValue,
+    ) -> RvStatus {
+        // SAFETY: `out` is a writable pointer in the caller's stack frame.
+        unsafe { *out = LuaValue::nil().raw() };
+        RV_OK
+    }
+    unsafe extern "C" fn stub_to_json(
+        _cx: RvCx,
+        _who: RvStr,
+        _val: RvValue,
+        out: *mut RvValue,
+    ) -> RvStatus {
+        // SAFETY: `out` is a writable pointer in the caller's stack frame.
+        unsafe { *out = LuaValue::nil().raw() };
+        RV_OK
+    }
+
+    static STUB_LUA: RvLua = RvLua {
+        size: size_field::<RvLua>(),
+        reserved: 0,
+        raise: stub_raise,
+        error_message: stub_error_message,
+        clear_error: stub_clear,
+        check_cancel: stub_clear,
+        mark: stub_mark,
+        release_to: stub_release,
+        new_string: stub_new_string,
+        string_bytes: stub_string_bytes,
+        new_table: stub_new_table,
+        mark_list: stub_table_op,
+        is_list: stub_is_list,
+        get: stub_get,
+        get_field: stub_get_field,
+        raw_get: stub_get,
+        set: stub_set,
+        set_field: stub_set_field,
+        raw_len: stub_raw_len,
+        set_metatable: stub_set_mt,
+        raw_equal: stub_raw_eq,
+        iter_begin: stub_iter_begin,
+        iter_next: stub_iter_next,
+        new_function: stub_new_fn,
+        call: stub_call,
+        return_values: stub_return_values,
+        new_userdata: stub_new_ud,
+        userdata_data: stub_ud_data,
+        get_user_value: stub_get_uv,
+        set_user_value: stub_set_uv,
+        from_json: stub_from_json,
+        to_json: stub_to_json,
+    };
+
+    #[test]
+    fn open_runs_sets_fields_raises_errors_and_contains_panics() {
+        for (pack, expected) in [
+            (Opens::Default, RV_OK),
+            (Opens::SetsField, RV_OK),
+            (Opens::RaisesError, RV_ERR_LUA),
+            (Opens::Panics, RV_ERR_REFUSED),
+        ] {
+            let mut recorder = Recorder::default();
+            let args = RvPackOpenArgs {
+                size: size_field::<RvPackOpenArgs>(),
+                reserved: 0,
+                ctx: (&raw mut recorder).cast(),
+                lua_cx: RvCx { bits: 1 },
+                pack_id: rv_str("url"),
+                env: RvValue {
+                    kind: RV_TABLE,
+                    reserved: 0,
+                    payload: 1,
+                },
+                lua: &raw const STUB_LUA,
+                refuse: record_refusal,
+            };
+            let pack_run = Box::into_raw(Box::new(PackRun {
+                pack: Box::new(pack),
+            }));
+            let mut call = RvCall {
+                size: size_field::<RvCall>(),
+                verb: RV_PACK_OPEN,
+                host: ptr::null(),
+                plugin: ptr::null_mut(),
+                pack_run: pack_run.cast(),
+                args: (&raw const args).cast(),
+                tool_call: ptr::null_mut(),
+            };
+            // SAFETY: the call and arguments follow the contract.
+            let status = unsafe { entry::<Maker>(&raw mut call) };
+            // SAFETY: `pack_run` was leaked above and is freed once here.
+            drop(unsafe { Box::from_raw(pack_run) });
+            assert_eq!(status, expected);
+            if matches!(pack, Opens::Panics) {
+                assert_eq!(
+                    recorder.refusals,
+                    ["the Pack panicked while opening its prelude: open boom"]
+                );
+            }
         }
     }
 }

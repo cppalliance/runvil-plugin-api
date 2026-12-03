@@ -5,7 +5,7 @@
 use std::ffi::c_void;
 
 use runvil_plugin_sys::{
-    RV_MAX_LINE, RV_MAX_NAME, RV_OK, RvPackInfo, RvPluginInfo, RvStatus, RvStr,
+    RV_MAX_LINE, RV_MAX_NAME, RV_MAX_TOOL_TEXT, RV_OK, RvPackInfo, RvPluginInfo, RvStatus, RvStr,
 };
 
 use super::InsertedPack;
@@ -20,6 +20,7 @@ const PACK_INFO: Shape = shape!("insert_pack", "info", "RvPackInfo");
 /// Two name segments and the `/` between them.
 const PACK_NAME: Field = field!("the Pack's name", 129, 2 * RV_MAX_NAME + 1);
 const PACK_DESCRIPTION: Field = field!("the Pack's description", 1024, RV_MAX_LINE);
+const PACK_LUA_PRELUDE: Field = field!("the Pack's Lua prelude", 65536, RV_MAX_TOOL_TEXT);
 
 /// What a zero `reserved` field holding anything else is called.
 const RESERVED: &str = "the info's reserved field is not zero";
@@ -88,7 +89,13 @@ pub(super) unsafe extern "C" fn insert_pack(ctx: *mut c_void, info: *const RvPac
         if has_control(&description) {
             return Err("the Pack's description has a control character");
         }
-        session.packs.push(InsertedPack { name, description });
+        // SAFETY: as above.
+        let lua_prelude = unsafe { PACK_LUA_PRELUDE.read(info.lua_prelude) }?;
+        session.packs.push(InsertedPack {
+            name,
+            description,
+            lua_prelude,
+        });
         Ok(RV_OK)
     })
 }
