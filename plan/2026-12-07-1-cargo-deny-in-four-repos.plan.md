@@ -3,11 +3,11 @@ name: A cargo deny check in the four Runvil repos that lack one
 overview: Five of the nine Runvil repos that hold code check their locked dependencies with cargo deny in a CI job named supply-chain, and the other four pass CI whatever their dependencies hold. On 2026-12-07 two security advisories against serde_json failed CI in the five while the four, which locked affected versions too, passed. runvil-cloud-providers, runvil-plugin-api, runvil-plugin-bashkit, and runvil-plugin-std each gain the same job and a deny.toml copied from runvil-plugin-web, after two lockfile updates that the check requires on its first run.
 todos:
   - id: plugin-api-pr
-    content: "In runvil-plugin-api, on a branch cargo-deny, commit this plan alone in plan/, then deny.toml and the supply-chain job; run cargo deny 0.20.2 on the branch; with Andrew's yes, push it to his fork and open the pull request"
-    status: pending
+    content: "In runvil-plugin-api, on a branch cargo-deny, commit this plan alone in plan/, then deny.toml and the supply-chain job; run cargo deny 0.20.2 on the branch; with Andrew's yes, push it to his fork and open the pull request (cppalliance/runvil-plugin-api#11, opened as a draft)"
+    status: completed
   - id: other-prs
-    content: "After runvil-plugin-api's pull request merges, on a branch cargo-deny in runvil-cloud-providers, runvil-plugin-bashkit, and runvil-plugin-std, commit the repo's lockfile update where it needs one, then deny.toml and the supply-chain job, linking to this plan on runvil-plugin-api's master; with Andrew's yes, create the runvil-cloud-providers fork, push the branches, and open the three pull requests"
-    status: pending
+    content: "On a branch cargo-deny in runvil-cloud-providers, runvil-plugin-bashkit, and runvil-plugin-std, commit the repo's lockfile update where it needs one, then deny.toml and the supply-chain job, linking to this plan through cppalliance/runvil-plugin-api#11; create the runvil-cloud-providers fork, push the branches, and open the three pull requests (cppalliance/runvil-cloud-providers#3, cppalliance/runvil-plugin-bashkit#11, cppalliance/runvil-plugin-std#14)"
+    status: completed
   - id: all-tests
     content: "After the four merges, run tools/run-all-tests.mjs in runvil and give Andrew the result"
     status: pending
@@ -96,7 +96,7 @@ Each repo gains a root `deny.toml` copied from `runvil-plugin-web/deny.toml`, an
   - `Cargo.lock` updates, each the first commit of its repo's pull request. runvil-cloud-providers' commit names both the advisory and the yank.
     - runvil-cloud-providers: `url` 2.5.8 to 2.5.9, which fixes RUSTSEC-2026-0592, a stack overflow in `Url::origin()` on nested `blob:` URLs. `pin-project-lite` 0.2.17, which its publisher yanked, moves to the newest 0.2 release.
     - runvil-plugin-bashkit: `url` 2.5.8 to 2.5.9.
-    - The same `url` update in runvil-gateway (commit `c3dcf65`) moved `form_urlencoded` from 1.2.2 to 1.2.3 with it, and these may do the same.
+    - In both repos `form_urlencoded` moves from 1.2.2 to 1.2.3 with `url`, as it did in runvil-gateway (commit `c3dcf65`). In runvil-cloud-providers, `reqwest` depends on `form_urlencoded` as well, and `cargo update -p url` alone leaves `url` at 2.5.8, so the command there names `form_urlencoded` too. `pin-project-lite` moves to 0.2.19.
 - Data, persistence, failure, security, and privacy constraints: None
 
 </implementation-contract>
@@ -125,7 +125,7 @@ cargo deny runs locally on each repo with its new `deny.toml` before the branche
   - Keep `cargo audit` beside `cargo deny`. Both read the advisory database, so cargo audit repeats one of cargo deny's four checks; four of the five repos run both, and dropping it from all nine is a separate change.
   - Put each lockfile update in its repo's pull request, as the commit before `deny.toml` and the job, so the new job passes on its first run and reviewers see the fix beside the check that needs it. Most earlier lockfile fixes in the Runvil repos went in through pull requests: 9 of the 11 before 2026-12-07, Vinnie Falco's `url` fix in runvil-gateway (#39) among them. Andrew decided this on 2026-12-07: "those already repos we're going to raise PRs for, so can't we just include it in those PRs?"
   - Allow `bzip2-1.0.6` in runvil-plugin-bashkit. bashkit depends on bzip2 whatever its features, and runvil-plugin-bashkit's Plugin wraps bashkit, so removing bzip2 would mean replacing the shell the Plugin offers. runvil-workshop's `deny.toml` allows this license for the same crate.
-  - Keep one copy of this plan, in runvil-plugin-api's `plan/` folder, as the first commit of that repo's pull request, which opens first because runvil-plugin-api passes the check without a lockfile update. The other three pull requests link to the plan on runvil-plugin-api's `master`. In runvil, each plan arrived in the same pull request as the change it describes (the 104 merged pull requests, checked on 2026-12-07). Andrew chose this on 2026-12-07 ("go with option 2") over a pull request in runvil holding the plan alone, and over a copy of the plan in each of the four pull requests.
+  - Keep one copy of this plan, in runvil-plugin-api's `plan/` folder, as the first commit of that repo's pull request, which opened first, as a draft. The other three pull requests opened the same day, before it merged, and link to the plan through it (cppalliance/runvil-plugin-api#11); Andrew asked for that on 2026-12-07: "Raise the remaining PRs and put them as open". In runvil, each plan arrived in the same pull request as the change it describes (the 104 merged pull requests, checked on 2026-12-07). Andrew chose this on 2026-12-07 ("go with option 2") over a pull request in runvil holding the plan alone, and over a copy of the plan in each of the four pull requests.
 - Rejected alternatives:
   - `EmbarkStudios/cargo-deny-action` in place of `taiki-e/install-action`: the five repos use install-action, and with one install method a change to it is the same edit in all nine repos. Revisit if all nine move.
   - One reusable workflow that each repo calls: it adds a file that all nine pin and update together, for a job of four steps. Revisit if the nine copies of the job start to differ.
@@ -133,6 +133,7 @@ cargo deny runs locally on each repo with its new `deny.toml` before the branche
 - Assumptions, risks, and notes:
   - Risk: a maintainer who sees the job fail on an unchanged repo may read it as a broken check. The job log names the advisory and its fixed version, and the fix is a lockfile update or an `ignore` entry with its reason.
   - Note: results of 2026-12-07, with cargo deny 0.20.2 and runvil-plugin-web's `deny.toml` (with `allow-git = []` in runvil-cloud-providers and runvil-plugin-api), on each repo's `master` after the `serde_json` update: runvil-plugin-api and runvil-plugin-std pass; runvil-cloud-providers fails on RUSTSEC-2026-0592 (`url` 2.5.8) and the yanked `pin-project-lite` 0.2.17; runvil-plugin-bashkit fails on RUSTSEC-2026-0592 (`url` 2.5.8) and the `bzip2-1.0.6` license.
+  - Note: on 2026-12-07 cargo deny 0.20.2 passed on all four `cargo-deny` branches: advisories ok, bans ok, licenses ok, sources ok.
   - Note: each pull request's CI is cargo audit's first run on these four repos; it was not installed locally.
 
 ### Deferred and Out of Scope
@@ -155,10 +156,10 @@ None
 
 - Work items:
   - In runvil-plugin-api, on a branch `cargo-deny` from `upstream/master`, commit this plan alone as `plan/2026-12-07-1-cargo-deny-in-four-repos.plan.md`. Then commit `deny.toml` (runvil-plugin-web's, with `allow-git = []`) and the `supply-chain` job. Run cargo deny 0.20.2 on the branch. With Andrew's yes, push the branch to his fork and open the pull request.
-  - After runvil-plugin-api's pull request merges, in runvil-cloud-providers, runvil-plugin-bashkit, and runvil-plugin-std, on a branch `cargo-deny` from `upstream/master`: in runvil-cloud-providers run `cargo update -p url -p pin-project-lite`, and in runvil-plugin-bashkit `cargo update -p url`, and commit the update with a message that names its advisory, the yank in runvil-cloud-providers, and the version changes. Then commit `deny.toml` and the `supply-chain` job, with the plan's address on runvil-plugin-api's `master` in the commit message. Run cargo deny 0.20.2 on each branch. With Andrew's yes, create the fork `rogers-andrew/runvil-cloud-providers`, push the three branches to Andrew's forks, and open the three pull requests.
+  - In runvil-cloud-providers, runvil-plugin-bashkit, and runvil-plugin-std, on a branch `cargo-deny` from `upstream/master`: in runvil-cloud-providers run `cargo update -p url -p form_urlencoded -p pin-project-lite`, and in runvil-plugin-bashkit `cargo update -p url`, and commit the update with a message that names its advisory, the yank in runvil-cloud-providers, and the version changes. Then commit `deny.toml` and the `supply-chain` job, with the plan's path and cppalliance/runvil-plugin-api#11 in the commit message. Run cargo deny 0.20.2 on each branch. With Andrew's yes, create the fork `rogers-andrew/runvil-cloud-providers`, push the three branches to Andrew's forks, and open the three pull requests.
   - After the four merges, run the All tests script and give Andrew its result.
 - Dependencies and verification:
-  - runvil-plugin-api's pull request merges before the other three open, so their link to the plan points at `master`.
+  - The four pull requests are open at the same time and can merge in any order; the other three link to the plan through cppalliance/runvil-plugin-api#11.
   - Each pull request goes to `master` when a reviewer has approved it and its CI has passed on its head: with Andrew's yes, `git push upstream cargo-deny:master`.
 
 </execution-plan>
