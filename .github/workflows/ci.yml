@@ -78,6 +78,21 @@ jobs:
       - name: Docs
         run: cargo doc --locked --workspace --no-deps --all-features
 
+  supply-chain:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: taiki-e/install-action@3f74d7c16a4242f1c95561e98edc25d36adb4375 # v2
+        with:
+          tool: cargo-deny, cargo-audit
+
+      - name: cargo deny
+        run: cargo deny check
+
+      - name: cargo audit
+        run: cargo audit
+
   # The oldest toolchain a Plugin author may build the two published crates
   # with, their `rust-version`.
   msrv:
