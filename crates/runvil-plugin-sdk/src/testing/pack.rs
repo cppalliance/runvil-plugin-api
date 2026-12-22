@@ -6,15 +6,35 @@
 use std::ffi::c_void;
 
 use runvil_plugin_sys::{
-    RV_MAX_NAME, RV_MAX_TOOL_JSON, RV_MAX_TOOL_TEXT, RV_OK, RvStatus, RvStr, RvToolInfo,
+    RV_MAX_HELP, RV_MAX_NAME, RV_MAX_TOOL_JSON, RV_MAX_TOOL_TEXT, RV_OK, RvStatus, RvStr,
+    RvToolInfo,
 };
 
-use super::session::{self, Family, Field, PACK_NEW, Shape, answer, field, shape};
+use super::session::{self, Family, Field, PACK_HELP, PACK_NEW, Shape, answer, field, shape};
 use crate::ToolInfo;
 use crate::names::{is_valid_name, is_valid_wire_name};
 
 const TOOL_INFO: Shape = shape!("add_tool", "info", "RvToolInfo");
 const TOOL_JSON: Field = field!("the tool's JSON", 262_144, RV_MAX_TOOL_JSON);
+const HELP_TEXT: Field = field!("the help text", 131_072, RV_MAX_HELP);
+
+/// Records the Plugin's refusal to answer a help query.
+pub(super) unsafe extern "C" fn help_refuse(ctx: *mut c_void, reason: RvStr) -> RvStatus {
+    session::refuse(ctx, &PACK_HELP, reason)
+}
+
+/// Records the help Markdown text a Plugin supplies to `RV_PACK_HELP`, once,
+/// validated; returns `RV_OK` or `RV_ERR_MISUSE`.
+pub(super) unsafe extern "C" fn set_help(ctx: *mut c_void, help: RvStr) -> RvStatus {
+    answer(ctx, &PACK_HELP, |session| {
+        if session.help.is_some() {
+            return Err("set_help was called twice");
+        }
+        // SAFETY: the contract makes `help` valid for its length during this call.
+        session.help = Some(unsafe { HELP_TEXT.read(help) }?);
+        Ok(RV_OK)
+    })
+}
 
 /// Records the Plugin's refusal to make a Pack instance.
 pub(super) unsafe extern "C" fn refuse(ctx: *mut c_void, reason: RvStr) -> RvStatus {

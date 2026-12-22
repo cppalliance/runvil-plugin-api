@@ -87,9 +87,10 @@ use std::time::Duration;
 use std::{mem, ptr};
 
 use runvil_plugin_sys::{
-    PluginEntry, RV_API_MAJOR, RV_API_MINOR, RV_CALLER_MODEL, RV_CALLER_SCRIPT, RV_OK,
-    RV_PACK_DELETE, RV_PACK_NEW, RV_PENDING, RV_PLUGIN_LOAD, RV_PLUGIN_UNLOAD, RV_TOOL_CALL,
-    RV_TOOL_CANCEL, RvCall, RvHost, RvLoadArgs, RvPackNewArgs, RvStatus, RvToolCallArgs,
+    PluginEntry, RV_API_MAJOR, RV_API_MINOR, RV_CALLER_MODEL, RV_CALLER_SCRIPT, RV_ERR_UNSUPPORTED,
+    RV_OK, RV_PACK_DELETE, RV_PACK_HELP, RV_PACK_NEW, RV_PENDING, RV_PLUGIN_LOAD, RV_PLUGIN_UNLOAD,
+    RV_TOOL_CALL, RV_TOOL_CANCEL, RvCall, RvHost, RvLoadArgs, RvPackHelpArgs, RvPackNewArgs,
+    RvStatus, RvToolCallArgs,
 };
 
 use self::session::{Described, Session, Verb};
@@ -240,6 +241,66 @@ impl Loaded {
             files: Files::new(),
             resources: Resources::new("{}"),
         })
+    }
+
+    /// Sends `RV_PACK_HELP` for the Pack named `pack` (with an empty tool
+    /// name) and returns its prelude help Markdown, or an empty string when
+    /// none is set or the Plugin answers `RV_ERR_UNSUPPORTED`.
+    ///
+    /// # Errors
+    /// Returns the [`Failure`] the Harness would report for a refusal,
+    /// misuse, or unexpected status.
+    ///
+    /// # Panics
+    /// Panics when the Plugin inserted no Pack named `pack`, which the
+    /// Harness never asks for.
+    pub fn pack_help(&self, pack: &str) -> Result<String, Failure> {
+        self.query_help(pack, "")
+    }
+
+    /// Sends `RV_PACK_HELP` for the tool named `tool` inside the Pack named
+    /// `pack` and returns its authoring notes Markdown, or an empty string
+    /// when none is set or the Plugin answers `RV_ERR_UNSUPPORTED`.
+    ///
+    /// # Errors
+    /// Returns the [`Failure`] the Harness would report for a refusal,
+    /// misuse, or unexpected status.
+    ///
+    /// # Panics
+    /// Panics when the Plugin inserted no Pack named `pack`, which the
+    /// Harness never asks for.
+    pub fn tool_help(&self, pack: &str, tool: &str) -> Result<String, Failure> {
+        self.query_help(pack, tool)
+    }
+
+    /// Sends `RV_PACK_HELP` for `(pack, tool)` on the loaded Plugin instance.
+    fn query_help(&self, pack: &str, tool: &str) -> Result<String, Failure> {
+        assert!(
+            self.packs.iter().any(|inserted| inserted.name == pack),
+            "the Plugin inserted no Pack named {pack}"
+        );
+        let mut call = new_call(RV_PACK_HELP, self.plugin);
+        let (status, mut session) = session::open(Verb::PackHelp, |ctx| {
+            let args = RvPackHelpArgs {
+                size: size_field::<RvPackHelpArgs>(),
+                reserved: 0,
+                ctx,
+                pack: rv_str(pack),
+                tool: rv_str(tool),
+                refuse: pack::help_refuse,
+                set_help: pack::set_help,
+            };
+            call.args = (&raw const args).cast();
+            // SAFETY: `load_entry`'s caller guaranteed `entry` follows the
+            // contract, and `call` and `args` are live structs that nothing
+            // else uses.
+            unsafe { (self.entry)(&raw mut call) }
+        });
+        if status == RV_ERR_UNSUPPORTED && session.refusal.is_none() && session.misuse.is_none() {
+            return Ok(String::new());
+        }
+        session.rejection(status)?;
+        Ok(session.help.take().unwrap_or_default())
     }
 
     /// What the waker of one more tool call points at. This value keeps

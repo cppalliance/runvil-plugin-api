@@ -33,16 +33,23 @@ pub struct PackInfo {
     /// Optional Lua source run after [`Pack::open`] in the Pack's prelude
     /// environment, at most 65536 bytes. Empty unless set.
     pub lua_prelude: &'static str,
+    /// Optional UTF-8 Markdown documenting the Pack's Lua and native preludes,
+    /// at most 131072 bytes (128 KiB), with headings starting at `#`. Empty
+    /// unless set. Tool schemas are synthesized by the Harness from
+    /// [`Pack::tools`] and do not belong here.
+    pub help: &'static str,
 }
 
 impl PackInfo {
-    /// Names the Pack `name`, with an empty description and no Lua prelude.
+    /// Names the Pack `name`, with an empty description, no Lua prelude,
+    /// and no prelude help.
     #[must_use]
     pub const fn new(name: &'static str) -> PackInfo {
         PackInfo {
             name,
             description: "",
             lua_prelude: "",
+            help: "",
         }
     }
 
@@ -63,6 +70,13 @@ impl PackInfo {
             lua_prelude,
             ..self
         }
+    }
+
+    /// Sets the UTF-8 Markdown documenting the Pack's Lua and native
+    /// preludes, with headings starting at `#`.
+    #[must_use]
+    pub const fn help(self, help: &'static str) -> PackInfo {
+        PackInfo { help, ..self }
     }
 }
 

@@ -30,6 +30,8 @@ pub(super) enum Verb {
     PackNew,
     /// `RV_PACK_RENDER`.
     PackRender,
+    /// `RV_PACK_HELP`.
+    PackHelp,
     /// `RV_TOOL_CALL`.
     ToolCall,
 }
@@ -50,6 +52,8 @@ pub(super) struct Session {
     pub(super) packs: Vec<InsertedPack>,
     /// The tools an `RV_PACK_NEW` or an `RV_PACK_RENDER` added, in order.
     pub(super) tools: Vec<ToolInfo>,
+    /// The Markdown help text an `RV_PACK_HELP` call supplied.
+    pub(super) help: Option<String>,
     /// The result a step finished its call with.
     pub(super) result: Option<Result<ToolOutput, ToolError>>,
     /// The file request a step made.
@@ -95,6 +99,7 @@ pub(super) fn open(
         described: None,
         packs: Vec::new(),
         tools: Vec::new(),
+        help: None,
         result: None,
         request: None,
     }));
@@ -149,6 +154,13 @@ pub(super) const PACK_RENDER: Family = Family {
     verb: Verb::PackRender,
     wrong_ctx: "a render function was handed a ctx other than the open RV_PACK_RENDER call's",
     wrong_call: "a render function was called outside RV_PACK_RENDER",
+};
+
+/// The functions in an `RvPackHelpArgs`.
+pub(super) const PACK_HELP: Family = Family {
+    verb: Verb::PackHelp,
+    wrong_ctx: "a help function was handed a ctx other than the open RV_PACK_HELP call's",
+    wrong_call: "a help function was called outside RV_PACK_HELP",
 };
 
 /// The functions in an `RvToolCallArgs`.

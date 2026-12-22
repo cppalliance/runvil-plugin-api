@@ -62,6 +62,12 @@
  *   instance's native prelude in a section VM, setting globals on the
  *   prelude environment `env` through the `RvLua` table. A Pack with no
  *   native prelude answers `RV_ERR_UNSUPPORTED`.
+ * - `RV_PACK_HELP` (9), with an `RvPackHelpArgs`: queries the Plugin
+ *   instance (`call->plugin`, with no `call->pack_run`) for UTF-8 Markdown
+ *   documentation of a Pack's Lua or native prelude (`tool` empty) or of
+ *   one tool's prompt-authoring notes (`tool` non-empty), handed back
+ *   through `set_help`. A Plugin with no help answers `RV_ERR_UNSUPPORTED`
+ *   or returns `RV_OK` without calling `set_help`.
  *
  * A Plugin answers a verb it does not know with `RV_ERR_UNSUPPORTED`.
  * `RV_PLUGIN_UNLOAD`, `RV_PACK_DELETE`, and `RV_TOOL_CANCEL` return
@@ -91,6 +97,13 @@
  * - `RV_PACK_NEW` runs while the Host prepares a run, so it returns
  *   promptly: it does not block and does no I/O. What is costly to make
  *   belongs in the Plugin instance, which every run shares.
+ * - `RV_PACK_HELP` runs on the Plugin instance (`call->plugin`) on the
+ *   cold path when a Host asks for documentation, without making a Pack
+ *   instance. It returns promptly, does not block, does no I/O, and keeps
+ *   nothing past the call. The Plugin calls `set_help` at most once with
+ *   UTF-8 Markdown of at most `RV_MAX_HELP` bytes. Pack help documents
+ *   the Pack's Lua and native preludes; tool help documents extra
+ *   prompt-authoring notes for one tool without repeating its schema.
  *
  * # Renders
  *
@@ -402,6 +415,7 @@ typedef struct RvMethod RvMethod;
 typedef struct RvUserdataType RvUserdataType;
 typedef struct RvLua RvLua;
 typedef struct RvPackOpenArgs RvPackOpenArgs;
+typedef struct RvPackHelpArgs RvPackHelpArgs;
 typedef struct RvCall RvCall;
 
 /**
@@ -412,7 +426,7 @@ typedef struct RvCall RvCall;
 /**
  * The contract's minor version, which `RvHost` reports.
  */
-#define RV_API_MINOR 10
+#define RV_API_MINOR 11
 
 /**
  * The most bytes in a name segment, a version, or a wire name.
@@ -433,6 +447,11 @@ typedef struct RvCall RvCall;
  * The most bytes in a tool's description, or in a Pack's `lua_prelude`.
  */
 #define RV_MAX_TOOL_TEXT 65536
+
+/**
+ * The most bytes in a Pack's prelude help or a tool's authoring notes.
+ */
+#define RV_MAX_HELP 131072
 
 /**
  * The most bytes in the JSON text of an `RvToolInfo`.
@@ -1503,6 +1522,47 @@ struct RvPackOpenArgs {
 };
 
 /**
+ * The arguments of `RV_PACK_HELP`: the Pack name, an optional tool name,
+ * and the functions the Plugin may call while answering, each taking `ctx`
+ * first.
+ */
+struct RvPackHelpArgs {
+  /**
+   * The size of this struct in bytes: `sizeof(RvPackHelpArgs)`.
+   */
+  uint32_t size;
+  /**
+   * Zero.
+   */
+  uint32_t reserved;
+  /**
+   * The Host's context for this call, passed back as the first argument
+   * of each function below. The Plugin never reads through it.
+   */
+  void *ctx;
+  /**
+   * The name of the Pack, as the Plugin gave it to `insert_pack`.
+   */
+  struct RvStr pack;
+  /**
+   * The tool's name within the Pack, or empty (`{NULL, 0}`) to request
+   * the Pack's prelude help.
+   */
+  struct RvStr tool;
+  /**
+   * Declines the help query, at most once, with a UTF-8 reason of at
+   * most `RV_MAX_LINE` bytes; returns `RV_ERR_REFUSED`.
+   */
+  RvStatus (*refuse)(void *ctx, struct RvStr reason);
+  /**
+   * Supplies the UTF-8 Markdown help text, at most once, of at most
+   * `RV_MAX_HELP` bytes. Omit calling it (or pass empty text) when no
+   * help exists for the requested Pack or tool.
+   */
+  RvStatus (*set_help)(void *ctx, struct RvStr help);
+};
+
+/**
  * One call into a Plugin's entry point.
  */
 struct RvCall {
@@ -1534,8 +1594,8 @@ struct RvCall {
    * The verb's own arguments: an `RvLoadArgs` for `RV_PLUGIN_LOAD`,
    * an `RvPackNewArgs` for `RV_PACK_NEW`, an `RvPackRenderArgs`
    * for `RV_PACK_RENDER`, an `RvPackOpenArgs` for `RV_PACK_OPEN`,
-   * an `RvToolCallArgs` for `RV_TOOL_CALL`, and NULL for every other
-   * verb.
+   * an `RvPackHelpArgs` for `RV_PACK_HELP`, an `RvToolCallArgs`
+   * for `RV_TOOL_CALL`, and NULL for every other verb.
    */
   const void *args;
   /**
@@ -1645,6 +1705,11 @@ struct RvCall {
  * Run a Pack instance's native prelude in a section VM.
  */
 #define RV_PACK_OPEN 8
+
+/**
+ * Query the Plugin for a Pack's prelude help or a tool's authoring notes.
+ */
+#define RV_PACK_HELP 9
 
 /**
  * The call succeeded, and its text may hold data an attacker can

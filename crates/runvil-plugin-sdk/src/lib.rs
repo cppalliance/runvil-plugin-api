@@ -205,6 +205,23 @@ pub trait Plugin: Send + Sync + Sized + 'static {
             Self::NAME
         )))
     }
+
+    /// Optional UTF-8 Markdown prompt-authoring notes for the tool named
+    /// `tool` inside the Pack named `pack` (at most 131072 bytes, with
+    /// headings starting at `#`).
+    ///
+    /// Called on the cold path by `RV_PACK_HELP` when a Host builds
+    /// documentation for prompt authors, without making a Pack instance.
+    /// Return `""` when the tool has no extra authoring notes beyond its
+    /// [`ToolInfo`] description and schema.
+    #[expect(
+        clippy::unnecessary_literal_bound,
+        reason = "implementations may borrow help text stored on self"
+    )]
+    fn tool_help(&self, pack: &str, tool: &str) -> &str {
+        let _ = (pack, tool);
+        ""
+    }
 }
 
 /// A declined load, or a declined Pack instance, and its reason, which

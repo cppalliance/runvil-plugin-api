@@ -8,8 +8,8 @@ use std::panic::{self, AssertUnwindSafe};
 use std::slice;
 
 use runvil_plugin_sys::{
-    RV_ERR_MISUSE, RV_ERR_UNSUPPORTED, RV_OK, RV_TABLE, RvCall, RvLua, RvPackNewArgs,
-    RvPackOpenArgs, RvPackRenderArgs, RvStatus, RvToolInfo,
+    RV_ERR_MISUSE, RV_ERR_UNSUPPORTED, RV_OK, RV_TABLE, RvCall, RvLua, RvPackHelpArgs,
+    RvPackNewArgs, RvPackOpenArgs, RvPackRenderArgs, RvStatus, RvToolInfo,
 };
 
 use super::{args, contain, panic_message, read_str, refuse, rv_str, size_field};
@@ -249,6 +249,61 @@ pub(super) unsafe fn open(call: *mut RvCall) -> RvStatus {
     }
 }
 
+/// Answers `RV_PACK_HELP`: looks up the Pack's static prelude help when
+/// `args.tool` is empty, or calls [`Plugin::tool_help`] when `args.tool` is
+/// non-empty, handing any non-empty Markdown to `args.set_help`. A panic in
+/// `tool_help` becomes a refusal through `args.refuse`.
+///
+/// # Safety
+/// `call` points to a whole `RvCall` whose `plugin` is NULL or the pointer
+/// `load::<P>` set, and whose `args` is NULL or an `RvPackHelpArgs` that
+/// follows the contract.
+pub(super) unsafe fn help<P: Plugin>(call: *mut RvCall) -> RvStatus {
+    // SAFETY: the caller makes `call` point to a whole `RvCall`.
+    let plugin = unsafe { (*call).plugin }.cast::<P>();
+    if plugin.is_null() {
+        return RV_ERR_MISUSE;
+    }
+    // SAFETY: for this verb `args` is NULL or an `RvPackHelpArgs`.
+    let args = match unsafe { args::<RvPackHelpArgs>(call) } {
+        Ok(args) => args,
+        Err(status) => return status,
+    };
+    // SAFETY: the Host keeps both strings valid for the call.
+    let (pack, tool) = unsafe { (read_str(args.pack), read_str(args.tool)) };
+    let (Some(pack), Some(tool)) = (pack, tool) else {
+        return RV_ERR_MISUSE;
+    };
+    let text = if tool.is_empty() {
+        P::PACKS
+            .iter()
+            .find(|info| info.name == pack)
+            .map_or("", |info| info.help)
+    } else {
+        // SAFETY: a non-NULL `plugin` is the instance a successful load set,
+        // which the Host unloads only after this call returns.
+        let plugin = unsafe { &*plugin };
+        match panic::catch_unwind(AssertUnwindSafe(|| plugin.tool_help(pack, tool))) {
+            Ok(text) => text,
+            Err(payload) => {
+                let refusal = Refusal::new(format!(
+                    "the Plugin panicked while returning help: {}",
+                    panic_message(&*payload)
+                ));
+                contain(move || drop(payload));
+                // SAFETY: `args` belongs to the open call.
+                return unsafe { refuse(args.refuse, args.ctx, &refusal) };
+            }
+        }
+    };
+    if text.is_empty() {
+        return RV_OK;
+    }
+    // SAFETY: `args` belongs to the open call, this is its thread, and `text`
+    // outlives the call to `set_help`.
+    unsafe { (args.set_help)(args.ctx, rv_str(text)) }
+}
+
 /// Answers `RV_PACK_DELETE`: drops the instance `RV_PACK_NEW` set,
 /// containing a panic in its `Drop`.
 ///
@@ -291,9 +346,9 @@ mod tests {
 
     use runvil_plugin_sys::{
         RV_ERR_LUA, RV_ERR_MISUSE, RV_ERR_REFUSED, RV_ERR_UNSUPPORTED, RV_OK, RV_PACK_DELETE,
-        RV_PACK_NEW, RV_PACK_OPEN, RV_PACK_RENDER, RV_STRING, RV_TABLE, RvBytes, RvCall, RvCx,
-        RvIter, RvLua, RvMark, RvPackOpenArgs, RvPackRenderArgs, RvStatus, RvStr, RvToolInfo,
-        RvUserdataType, RvValue,
+        RV_PACK_HELP, RV_PACK_NEW, RV_PACK_OPEN, RV_PACK_RENDER, RV_STRING, RV_TABLE, RvBytes,
+        RvCall, RvCx, RvIter, RvLua, RvMark, RvPackHelpArgs, RvPackOpenArgs, RvPackRenderArgs,
+        RvStatus, RvStr, RvToolInfo, RvUserdataType, RvValue,
     };
     use serde_json::{Value, json};
 
@@ -1177,5 +1232,106 @@ mod tests {
                 );
             }
         }
+    }
+
+    struct Documented;
+
+    impl Plugin for Documented {
+        const NAME: &'static str = "documented";
+        const VERSION: &'static str = "1";
+        const PACKS: &'static [PackInfo] = &[
+            PackInfo::new("acme/docs")
+                .description("Has prelude help and tool help")
+                .help("# acme/docs Prelude\n\nUse `docs.ping()`.\n"),
+            PackInfo::new("acme/bare"),
+        ];
+
+        fn load() -> Result<Documented, Refusal> {
+            Ok(Documented)
+        }
+
+        fn tool_help(&self, pack: &str, tool: &str) -> &str {
+            match (pack, tool) {
+                ("acme/docs", "fetch") => "Returns JSON `{ \"ok\": true }`.",
+                ("acme/docs", "panics") => panic!("help boom"),
+                _ => "",
+            }
+        }
+    }
+
+    #[test]
+    fn pack_help_and_tool_help_answer_via_rv_pack_help() {
+        let loaded = testing::load::<Documented>().unwrap();
+        assert_eq!(
+            loaded.pack_help("acme/docs").unwrap(),
+            "# acme/docs Prelude\n\nUse `docs.ping()`.\n"
+        );
+        assert_eq!(loaded.pack_help("acme/bare").unwrap(), "");
+        assert_eq!(
+            loaded.tool_help("acme/docs", "fetch").unwrap(),
+            "Returns JSON `{ \"ok\": true }`."
+        );
+        assert_eq!(loaded.tool_help("acme/docs", "missing").unwrap(), "");
+        assert_eq!(
+            loaded.tool_help("acme/docs", "panics").unwrap_err(),
+            Failure::Refused("the Plugin panicked while returning help: help boom".to_owned())
+        );
+    }
+
+    #[test]
+    fn pack_help_rejects_missing_plugin_short_args_and_invalid_utf8() {
+        unsafe extern "C" fn noop_set_help(_ctx: *mut c_void, _help: RvStr) -> RvStatus {
+            RV_OK
+        }
+
+        let mut call = RvCall {
+            size: size_field::<RvCall>(),
+            verb: RV_PACK_HELP,
+            host: ptr::null(),
+            plugin: ptr::null_mut(),
+            pack_run: ptr::null_mut(),
+            args: ptr::null(),
+            tool_call: ptr::null_mut(),
+        };
+        // SAFETY: `entry` checks `call->plugin` first.
+        assert_eq!(unsafe { entry::<Documented>(&raw mut call) }, RV_ERR_MISUSE);
+
+        let plugin = Box::into_raw(Box::new(Documented));
+        call.plugin = plugin.cast();
+        // SAFETY: `entry` checks `call->args` before dereferencing it.
+        assert_eq!(unsafe { entry::<Documented>(&raw mut call) }, RV_ERR_MISUSE);
+
+        let short = RvPackHelpArgs {
+            size: 8,
+            reserved: 0,
+            ctx: ptr::null_mut(),
+            pack: rv_str("acme/docs"),
+            tool: rv_str(""),
+            refuse: record_refusal,
+            set_help: noop_set_help,
+        };
+        call.args = (&raw const short).cast();
+        // SAFETY: `short` is whole; only its `size` field claims less.
+        let short_status = unsafe { entry::<Documented>(&raw mut call) };
+        assert_eq!(short_status, RV_ERR_UNSUPPORTED);
+
+        let bad_utf8 = RvPackHelpArgs {
+            size: size_field::<RvPackHelpArgs>(),
+            reserved: 0,
+            ctx: ptr::null_mut(),
+            pack: RvStr {
+                ptr: [0xff_u8].as_ptr().cast(),
+                len: 1,
+            },
+            tool: rv_str(""),
+            refuse: record_refusal,
+            set_help: noop_set_help,
+        };
+        call.args = (&raw const bad_utf8).cast();
+        // SAFETY: `bad_utf8` points at 1 readable non-UTF-8 byte.
+        assert_eq!(unsafe { entry::<Documented>(&raw mut call) }, RV_ERR_MISUSE);
+
+        // SAFETY: `plugin` was allocated by `Box::into_raw` above and freed once.
+        drop(unsafe { Box::from_raw(plugin) });
     }
 }

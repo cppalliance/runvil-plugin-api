@@ -37,6 +37,10 @@ extern "C" std::size_t rv_cpp_size_of_pack_open_args(void) {
     return sizeof(RvPackOpenArgs);
 }
 
+extern "C" std::size_t rv_cpp_size_of_pack_help_args(void) {
+    return sizeof(RvPackHelpArgs);
+}
+
 extern "C" RvEntry rv_cpp_entry(void) {
     return &runvil_plugin;
 }
