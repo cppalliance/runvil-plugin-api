@@ -134,7 +134,7 @@ impl PackRun<'_> {
             // SAFETY: `load_entry`'s caller guaranteed `entry` follows the
             // contract, and `call`, `args`, `infos`, and `jsons` are live
             // values that nothing else uses.
-            unsafe { (self.loaded.entry)(&raw mut call) }
+            unsafe { (self.run.loaded().entry)(&raw mut call) }
         });
         if status == RV_ERR_UNSUPPORTED && session.refusal.is_none() && session.misuse.is_none() {
             return Ok(offered.to_vec());

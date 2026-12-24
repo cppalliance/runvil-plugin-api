@@ -26,6 +26,10 @@ thread_local! {
 pub(super) enum Verb {
     /// `RV_PLUGIN_LOAD`.
     Load,
+    /// `RV_HOST_ATTACH`.
+    Attach,
+    /// `RV_RUN_BEGIN`.
+    Begin,
     /// `RV_PACK_NEW`.
     PackNew,
     /// `RV_PACK_RENDER`.
@@ -50,7 +54,7 @@ pub(super) struct Session {
     pub(super) described: Option<Described>,
     /// The Packs a load inserted, in order.
     pub(super) packs: Vec<InsertedPack>,
-    /// The tools an `RV_PACK_NEW` or an `RV_PACK_RENDER` added, in order.
+    /// The tools a Pack creation, help query or render added, in order.
     pub(super) tools: Vec<ToolInfo>,
     /// The Markdown help text an `RV_PACK_HELP` call supplied.
     pub(super) help: Option<String>,
@@ -140,6 +144,20 @@ pub(super) const LOAD: Family = Family {
     verb: Verb::Load,
     wrong_ctx: "a load function was handed a ctx other than the open RV_PLUGIN_LOAD call's",
     wrong_call: "a load function was called outside RV_PLUGIN_LOAD",
+};
+
+/// The functions in an `RvAttachArgs`.
+pub(super) const ATTACH: Family = Family {
+    verb: Verb::Attach,
+    wrong_ctx: "an attach function was handed a ctx other than the open RV_HOST_ATTACH call's",
+    wrong_call: "an attach function was called outside RV_HOST_ATTACH",
+};
+
+/// The functions in an `RvRunBeginArgs`.
+pub(super) const BEGIN: Family = Family {
+    verb: Verb::Begin,
+    wrong_ctx: "a run function was handed a ctx other than the open RV_RUN_BEGIN call's",
+    wrong_call: "a run function was called outside RV_RUN_BEGIN",
 };
 
 /// The functions in an `RvPackNewArgs`.

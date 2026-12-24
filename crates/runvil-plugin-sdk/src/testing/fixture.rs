@@ -131,7 +131,10 @@ pub(super) fn load(breach: Breach) -> Result<Loaded, Failure> {
 }
 
 /// The fixture's entry point.
-unsafe extern "C" fn entry(call: *mut RvCall) -> RvStatus {
+///
+/// # Safety
+/// `call` must come from the fake Host and follow the contract.
+pub(super) unsafe extern "C" fn entry(call: *mut RvCall) -> RvStatus {
     let breach = SCRIPT.get();
     // SAFETY: the fake Host made `call`, with the arguments struct of its
     // verb behind `args`.

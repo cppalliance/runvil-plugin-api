@@ -3,9 +3,12 @@
 //! as the Harness does, so a test that passes here loads there.
 //!
 //! [`load`] sends `RV_PLUGIN_LOAD` and returns the [`Loaded`] Plugin.
-//! [`Loaded::new_pack`] sends `RV_PACK_NEW` and returns one run's
-//! [`PackRun`], and [`PackRun::call`] runs one tool call to its end.
-//! Dropping each value sends the verb that frees what it stands for.
+//! [`Loaded::pack_help`], [`Loaded::pack_tools`] and [`Loaded::tool_help`]
+//! query the load directly. Use [`Loaded::attach_host`] for each Host,
+//! [`Attachment::begin_run`] for each execution and [`Run::new_pack`]
+//! for each Pack it uses. [`Loaded::new_pack`] creates a private Host
+//! and run for one Pack. [`PackRun::call`] runs one tool call to its end.
+//! Each child keeps its parents alive through its own teardown.
 //!
 //! ```text
 //! let loaded = testing::load::<Acme>().unwrap();
@@ -76,12 +79,14 @@ mod json;
 mod load;
 mod pack;
 mod render;
+mod scope;
 mod session;
 mod tree;
 mod wake;
 
 use std::cell::RefCell;
 use std::ffi::c_void;
+use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 use std::{mem, ptr};
@@ -93,6 +98,7 @@ use runvil_plugin_sys::{
     RvStatus, RvToolCallArgs,
 };
 
+pub use self::scope::{Attachment, Run};
 use self::session::{Described, Session, Verb};
 pub use self::tree::Files;
 use self::wake::WakerCell;
@@ -198,9 +204,8 @@ impl Loaded {
         &self.packs
     }
 
-    /// Sends `RV_PACK_NEW` for the Pack named `pack`, as the Harness does
-    /// for each run that holds the Pack, and returns the instance with the
-    /// tools it added.
+    /// Attaches a private Host and begins one execution for `pack`.
+    /// Use [`Run::new_pack`] to share a run between Packs.
     ///
     /// # Errors
     /// Returns the [`Failure`] the Harness would report, checked in the
@@ -211,11 +216,27 @@ impl Loaded {
     /// Panics when the Plugin inserted no Pack named `pack`, which the
     /// Harness never asks for.
     pub fn new_pack(&self, pack: &str) -> Result<PackRun<'_>, Failure> {
+        self.attach_host()?.begin_run()?.new_pack(pack)
+    }
+}
+
+impl<'a> Run<'a> {
+    /// Makes one instance of `pack` in this execution.
+    ///
+    /// # Errors
+    /// Returns the Plugin's refusal, misuse or unexpected status.
+    ///
+    /// # Panics
+    /// Panics when the Plugin inserted no Pack named `pack`.
+    pub fn new_pack(self: &Rc<Self>, pack: &str) -> Result<PackRun<'a>, Failure> {
         assert!(
-            self.packs.iter().any(|inserted| inserted.name == pack),
+            self.loaded()
+                .packs
+                .iter()
+                .any(|inserted| inserted.name == pack),
             "the Plugin inserted no Pack named {pack}"
         );
-        let mut call = new_call(RV_PACK_NEW, self.plugin);
+        let mut call = self.new_call(RV_PACK_NEW);
         let (status, mut session) = session::open(Verb::PackNew, |ctx| {
             let args = RvPackNewArgs {
                 size: size_field::<RvPackNewArgs>(),
@@ -229,11 +250,11 @@ impl Loaded {
             // SAFETY: `load_entry`'s caller guaranteed `entry` follows the
             // contract, and `call` and `args` are live structs that
             // nothing else uses.
-            unsafe { (self.entry)(&raw mut call) }
+            unsafe { (self.loaded().entry)(&raw mut call) }
         });
         session.rejection(status)?;
         Ok(PackRun {
-            loaded: self,
+            run: Rc::clone(self),
             pack_id: pack.split_once('/').map_or(pack, |(_, id)| id).to_owned(),
             instance: call.pack_run,
             tools: mem::take(&mut session.tools),
@@ -242,7 +263,9 @@ impl Loaded {
             resources: Resources::new("{}"),
         })
     }
+}
 
+impl Loaded {
     /// Sends `RV_PACK_HELP` for the Pack named `pack` (with an empty tool
     /// name) and returns its help Markdown, or an empty string when
     /// none is set or the Plugin answers `RV_ERR_UNSUPPORTED`.
@@ -371,11 +394,11 @@ pub struct InsertedPack {
 }
 
 /// One run's instance of a Pack. Dropping it sends `RV_PACK_DELETE`. It
-/// borrows the [`Loaded`] Plugin, so the Plugin is unloaded only after
-/// each of its instances is gone.
+/// keeps the [`Run`] and its [`Attachment`] alive and borrows the
+/// [`Loaded`] Plugin.
 #[derive(Debug)]
 pub struct PackRun<'a> {
-    loaded: &'a Loaded,
+    run: Rc<Run<'a>>,
     /// The Pack's id, the second segment of its name, which the tool ids
     /// and the default wire names of its tools start with.
     pack_id: String,
@@ -474,7 +497,7 @@ impl PackRun<'_> {
             pending: false,
             ended: false,
             answer: None,
-            waker: self.loaded.new_waker(),
+            waker: self.run.loaded().new_waker(),
         }
     }
 
@@ -482,7 +505,7 @@ impl PackRun<'_> {
     fn new_call(&self, verb: u32) -> RvCall {
         RvCall {
             pack_run: self.instance,
-            ..new_call(verb, self.loaded.plugin)
+            ..self.run.new_call(verb)
         }
     }
 }
@@ -493,7 +516,7 @@ impl Drop for PackRun<'_> {
         // SAFETY: `load_entry`'s caller guaranteed `entry` follows the
         // contract, and `instance` is what its `RV_PACK_NEW` set, deleted
         // once, after each of its calls, which borrow it.
-        let _status = session::closed(|| unsafe { (self.loaded.entry)(&raw mut call) });
+        let _status = session::closed(|| unsafe { (self.run.loaded().entry)(&raw mut call) });
     }
 }
 
@@ -689,7 +712,7 @@ impl Call<'_> {
             // SAFETY: `load_entry`'s caller guaranteed `entry` follows the
             // contract, and `call`, `args`, and the answer `args` names
             // are live structs that nothing else uses.
-            unsafe { (self.pack.loaded.entry)(&raw mut call) }
+            unsafe { (self.pack.run.loaded().entry)(&raw mut call) }
         });
         self.state = call.tool_call;
         self.pending = status == RV_PENDING;
@@ -766,7 +789,7 @@ impl Call<'_> {
         // SAFETY: `load_entry`'s caller guaranteed `entry` follows the
         // contract, and the call's last step returned `RV_PENDING`, so its
         // state is canceled here once.
-        let _status = session::closed(|| unsafe { (self.pack.loaded.entry)(&raw mut call) });
+        let _status = session::closed(|| unsafe { (self.pack.run.loaded().entry)(&raw mut call) });
     }
 }
 
