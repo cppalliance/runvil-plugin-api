@@ -130,8 +130,8 @@
 //!   The SDK itself wakes a call in two places: in [`next_step`], and
 //!   when the Host refuses a file request, whose failure no answer would
 //!   bring.
-//! - A panic in [`Plugin::load`] or [`Plugin::new_pack`] becomes a
-//!   refusal, a panic in [`Pack::render`] becomes a refusal of that
+//! - A panic loading, attaching, starting a run, making a Pack or
+//!   answering help becomes a refusal. A panic in [`Pack::render`] refuses that
 //!   render, a panic in a tool call ends that call as a failure, and a
 //!   panic while something the Plugin owns drops stays inside the Plugin;
 //!   none unwinds across the C boundary.
@@ -163,11 +163,12 @@ pub use runvil_plugin_sys as sys;
 pub use tool::{Caller, NextStep, ToolCall, ToolError, ToolErrorKind, ToolOutput, next_step};
 pub use tool_info::ToolInfo;
 
-/// A Plugin: the instance the Host holds while the Plugin is loaded, and
-/// the maker of each run's Pack instances.
+/// A loaded Plugin shared across Hosts and executions.
 ///
-/// The Host loads a Plugin once, through [`Plugin::load`], and unloads it
-/// by dropping the instance, after every Pack instance it made is gone.
+/// The application loads a Plugin once through [`Plugin::load`] and
+/// unloads it by dropping the instance after all Hosts detach. Each
+/// Host may run multiple prompts concurrently. Clone only the shared
+/// data each child needs through [`Arc`](std::sync::Arc).
 /// The drop may come on any thread, and it must stop every thread the
 /// Plugin started and release everything the Plugin holds before it
 /// returns: a library Plugin's library closes right after, and a thread
@@ -199,10 +200,21 @@ pub trait Plugin: Send + Sync + Sized + 'static {
     /// reason and never unloads the Plugin.
     fn load() -> Result<Self, Refusal>;
 
+    /// Attaches one Host, including when this Plugin offers zero Packs.
+    /// The default `Ok(None)` uses [`Plugin::new_pack`] directly. Return
+    /// `Ok(Some(host))` to make Packs through [`PluginRun::new_pack`].
+    /// Return promptly on any thread.
+    ///
+    /// # Errors
+    /// A refusal makes the Plugin unavailable to this Host.
+    fn attach_host(&self) -> Result<Option<Box<dyn PluginHost>>, Refusal> {
+        Ok(None)
+    }
+
     /// Makes one run's instance of the Pack named `pack`, one of
     /// [`Plugin::PACKS`]. The Host calls it while it prepares a run, on
     /// any thread, so it returns promptly: it does not block and does no
-    /// I/O. A Plugin that names Packs implements it; the default refuses.
+    /// I/O. Implement it for stateless attachments. The default refuses.
     ///
     /// # Errors
     /// Returns a [`Refusal`], whose reason a model can read, when the run
@@ -241,8 +253,29 @@ pub trait Plugin: Send + Sync + Sized + 'static {
     }
 }
 
-/// A declined load, or a declined Pack instance, and its reason, which
-/// the Host reports.
+/// One Host's attachment. Dropped after all its executions finish.
+pub trait PluginHost: Send + Sync + 'static {
+    /// Begins a distinct run for each execution that uses this Plugin,
+    /// at the first eligible Pack. Runs may overlap on the same Host.
+    /// Return promptly on any thread.
+    ///
+    /// # Errors
+    /// A refusal applies to all this Plugin's Packs in this execution.
+    fn begin_run(&self) -> Result<Box<dyn PluginRun>, Refusal>;
+}
+
+/// State shared by this Plugin's Packs in one execution. Dropped after
+/// all its Pack instances, including when every creation fails.
+pub trait PluginRun: Send + Sync + 'static {
+    /// Makes one instance of `pack` from [`Plugin::PACKS`]. Return
+    /// promptly on any thread, without blocking or doing I/O.
+    ///
+    /// # Errors
+    /// A refusal skips this Pack in this execution.
+    fn new_pack(&self, pack: &str) -> Result<Box<dyn Pack>, Refusal>;
+}
+
+/// The reason a Plugin declined an operation, for the Host to report.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Refusal {
     reason: String,

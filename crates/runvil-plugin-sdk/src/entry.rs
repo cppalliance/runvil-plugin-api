@@ -1,12 +1,13 @@
 //! The C entry point every [`Plugin`] gets: [`entry`], which answers each
 //! verb of the contract for the Plugin type it is instantiated with. The
 //! code of each verb sits in the child module of the object it acts on:
-//! `plugin`, `pack`, or `tool`. The child module `file` hands a tool
+//! `plugin`, `scope`, `pack`, or `tool`. The child module `file` hands a tool
 //! call's file requests to the Host and copies the Host's answers.
 
 mod file;
 mod pack;
 mod plugin;
+mod scope;
 mod tool;
 
 use std::any::Any;
@@ -15,9 +16,9 @@ use std::panic::{self, AssertUnwindSafe};
 use std::slice;
 
 use runvil_plugin_sys::{
-    RV_ERR_MISUSE, RV_ERR_UNSUPPORTED, RV_OK, RV_PACK_DELETE, RV_PACK_HELP, RV_PACK_NEW,
-    RV_PACK_OPEN, RV_PACK_RENDER, RV_PLUGIN_LOAD, RV_PLUGIN_UNLOAD, RV_TOOL_CALL, RV_TOOL_CANCEL,
-    RvCall, RvStatus, RvStr,
+    RV_ERR_MISUSE, RV_ERR_UNSUPPORTED, RV_HOST_ATTACH, RV_HOST_DETACH, RV_OK, RV_PACK_DELETE,
+    RV_PACK_HELP, RV_PACK_NEW, RV_PACK_OPEN, RV_PACK_RENDER, RV_PLUGIN_LOAD, RV_PLUGIN_UNLOAD,
+    RV_RUN_BEGIN, RV_RUN_END, RV_TOOL_CALL, RV_TOOL_CANCEL, RvCall, RvStatus, RvStr,
 };
 
 use crate::names::{
@@ -36,14 +37,22 @@ use crate::{Plugin, Refusal};
 ///
 /// It answers each verb of the contract:
 ///
-/// - `RV_PLUGIN_LOAD` by checking the Host's version, making the instance
+/// - `RV_PLUGIN_LOAD` by making the instance
 ///   with [`Plugin::load`], describing the Plugin with [`Plugin::NAME`]
 ///   and [`Plugin::VERSION`], and inserting each of [`Plugin::PACKS`];
 /// - `RV_PLUGIN_UNLOAD` by dropping the instance;
+/// - `RV_HOST_ATTACH` by calling [`Plugin::attach_host`];
+/// - `RV_RUN_BEGIN` by calling [`PluginHost::begin_run`](crate::PluginHost::begin_run)
+///   on a stateful attachment;
+/// - `RV_RUN_END` and `RV_HOST_DETACH` by dropping the corresponding state;
+/// - `RV_PACK_HELP` by returning Pack prose and [`Plugin::tools`] or
+///   the named tool's [`Plugin::tool_help`];
 /// - `RV_PACK_NEW` by making one run's instance with
+///   [`PluginRun::new_pack`](crate::PluginRun::new_pack) or
 ///   [`Plugin::new_pack`] and adding each of its
 ///   [`tools`](crate::Pack::tools);
 /// - `RV_PACK_DELETE` by dropping that instance;
+/// - `RV_PACK_OPEN` by calling [`Pack::open`](crate::Pack::open);
 /// - `RV_PACK_RENDER` by calling [`Pack::render`](crate::Pack::render)
 ///   with the tools the section offered, and adding each tool it lists;
 /// - `RV_TOOL_CALL` by polling the future of
@@ -91,6 +100,10 @@ pub unsafe extern "C" fn entry<P: Plugin>(call: *mut RvCall) -> RvStatus {
         match verb {
             RV_PLUGIN_LOAD => plugin::load::<P>(call),
             RV_PLUGIN_UNLOAD => plugin::unload::<P>(call),
+            RV_HOST_ATTACH => scope::attach::<P>(&mut *call),
+            RV_HOST_DETACH => scope::detach(&*call),
+            RV_RUN_BEGIN => scope::begin(&mut *call),
+            RV_RUN_END => scope::end(&*call),
             RV_PACK_NEW => pack::new::<P>(call),
             RV_PACK_DELETE => pack::delete(call),
             RV_PACK_RENDER => pack::render(call),
@@ -252,7 +265,10 @@ pub(crate) const fn size_field<T>() -> u32 {
 mod tests {
     use std::ptr;
 
-    use runvil_plugin_sys::{RV_ERR_MISUSE, RV_ERR_UNSUPPORTED, RV_PLUGIN_LOAD, RvCall, RvStr};
+    use runvil_plugin_sys::{
+        RV_ERR_MISUSE, RV_ERR_UNSUPPORTED, RV_HOST_ATTACH, RV_HOST_DETACH, RV_PLUGIN_LOAD,
+        RV_RUN_BEGIN, RV_RUN_END, RvCall, RvHost, RvStr,
+    };
 
     use super::{entry, panic_message, read_str, size_field};
     use crate::{Plugin, Refusal};
@@ -294,6 +310,38 @@ mod tests {
         let mut call = call(u32::MAX);
         // SAFETY: unknown verbs read only the call and Host version.
         assert_eq!(unsafe { entry::<Inert>(&raw mut call) }, RV_ERR_UNSUPPORTED);
+    }
+
+    #[test]
+    fn scope_verbs_check_the_version_before_arguments_or_handles() {
+        let wrong = RvHost {
+            api_minor: crate::testing::HOST.api_minor - 1,
+            ..crate::testing::HOST
+        };
+        for verb in [RV_HOST_ATTACH, RV_RUN_BEGIN, RV_HOST_DETACH, RV_RUN_END] {
+            let mut request = call(verb);
+            request.host = &raw const wrong;
+            // SAFETY: the mismatched version precedes every other check.
+            let status = unsafe { entry::<Inert>(&raw mut request) };
+            assert_eq!(status, RV_ERR_UNSUPPORTED);
+        }
+    }
+
+    #[test]
+    fn attach_and_begin_require_a_full_argument_struct_even_for_stateless_plugins() {
+        let short = 4_u32;
+        for verb in [RV_HOST_ATTACH, RV_RUN_BEGIN] {
+            let mut request = call(verb);
+            request.plugin = ptr::from_ref(&Inert).cast_mut().cast();
+            // SAFETY: the entry point checks for missing arguments first.
+            let status = unsafe { entry::<Inert>(&raw mut request) };
+            assert_eq!(status, RV_ERR_MISUSE);
+            request.args = (&raw const short).cast();
+            // SAFETY: only the size field exists and it reports that extent.
+            let status = unsafe { entry::<Inert>(&raw mut request) };
+            assert_eq!(status, RV_ERR_UNSUPPORTED);
+            assert!(request.plugin_host.is_null() && request.plugin_run.is_null());
+        }
     }
 
     #[test]

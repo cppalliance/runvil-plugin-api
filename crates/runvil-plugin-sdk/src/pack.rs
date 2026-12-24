@@ -86,6 +86,7 @@ impl PackInfo {
 /// performs.
 ///
 /// The Host makes an instance for each run that holds the Pack, through
+/// [`PluginRun::new_pack`](crate::PluginRun::new_pack) or
 /// [`Plugin::new_pack`](crate::Plugin::new_pack), and drops it when the
 /// run ends, after every call on it has ended. Cleanup goes in the
 /// implementation's `Drop`. Calls of one instance may run at the same

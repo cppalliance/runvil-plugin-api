@@ -17,7 +17,7 @@ use crate::lua::{LuaPrelude, LuaValue};
 use crate::pack::PackRun;
 use crate::{Pack, Plugin, Refusal, RenderContext, ToolInfo};
 
-/// Answers `RV_PACK_NEW`: makes the instance with [`Plugin::new_pack`],
+/// Answers `RV_PACK_NEW`: makes the instance on the run or loaded Plugin,
 /// adds each of its tools, and only then hands the instance to the Host.
 /// A refusal, or a panic while the instance is made or lists its tools,
 /// declines through the Host's `refuse`, and every path that fails frees
@@ -25,12 +25,13 @@ use crate::{Pack, Plugin, Refusal, RenderContext, ToolInfo};
 ///
 /// # Safety
 /// `call` points to a whole `RvCall` whose `plugin` is NULL or the
-/// pointer `load::<P>` set, and whose `args` is NULL or an `RvPackNewArgs`
-/// that follows the contract.
+/// pointer `load::<P>` set. Its scope handles are the live outputs of
+/// attach and begin. Its `args` is NULL or a valid `RvPackNewArgs`.
 pub(super) unsafe fn new<P: Plugin>(call: *mut RvCall) -> RvStatus {
     // SAFETY: the caller makes `call` point to a whole `RvCall`.
-    let plugin = unsafe { (*call).plugin }.cast::<P>();
-    if plugin.is_null() {
+    let request = unsafe { &*call };
+    let plugin = request.plugin.cast::<P>();
+    if plugin.is_null() || request.plugin_host.is_null() != request.plugin_run.is_null() {
         return RV_ERR_MISUSE;
     }
     // SAFETY: for this verb `args` is NULL or an `RvPackNewArgs`.
@@ -45,8 +46,13 @@ pub(super) unsafe fn new<P: Plugin>(call: *mut RvCall) -> RvStatus {
     // SAFETY: a non-NULL `plugin` is the instance a successful load set,
     // which the Host unloads only after this call returns.
     let plugin = unsafe { &*plugin };
+    // SAFETY: a stateful attachment always supplies its live run holder.
+    let run = unsafe { request.plugin_run.cast::<super::scope::Run>().as_ref() };
     let made = panic::catch_unwind(AssertUnwindSafe(|| {
-        let pack = plugin.new_pack(name)?;
+        let pack = match run {
+            Some(run) => run.0.new_pack(name)?,
+            None => plugin.new_pack(name)?,
+        };
         let tools = pack.tools();
         Ok((pack, tools))
     }));
@@ -59,6 +65,7 @@ pub(super) unsafe fn new<P: Plugin>(call: *mut RvCall) -> RvStatus {
                 "the Pack panicked while it was made: {}",
                 panic_message(&*payload)
             ));
+            contain(move || drop(payload));
             // SAFETY: as above.
             return unsafe { refuse(args.refuse, args.ctx, &refusal) };
         }
