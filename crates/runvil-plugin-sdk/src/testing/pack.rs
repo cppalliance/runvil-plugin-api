@@ -36,6 +36,32 @@ pub(super) unsafe extern "C" fn set_help(ctx: *mut c_void, help: RvStr) -> RvSta
     })
 }
 
+/// Records one generic tool with the same checks as Pack creation.
+///
+/// # Safety
+/// `info` must be NULL or point to a readable tool with valid strings.
+pub(super) unsafe extern "C" fn help_add_tool(
+    ctx: *mut c_void,
+    info: *const RvToolInfo,
+) -> RvStatus {
+    // SAFETY: the caller lends the tool for the duration of this callback.
+    unsafe {
+        add(
+            ctx,
+            &PACK_HELP,
+            info,
+            "two tools of one Pack help query share a name",
+        )
+    }
+}
+
+/// Only Pack help can list tools.
+pub(super) extern "C" fn reject_tool(ctx: *mut c_void, _: *const RvToolInfo) -> RvStatus {
+    answer(ctx, &PACK_HELP, |_| {
+        Err("add_tool was called for a named tool")
+    })
+}
+
 /// Records the Plugin's refusal to make a Pack instance.
 pub(super) unsafe extern "C" fn refuse(ctx: *mut c_void, reason: RvStr) -> RvStatus {
     session::refuse(ctx, &PACK_NEW, reason)
@@ -57,7 +83,7 @@ pub(super) unsafe extern "C" fn add_tool(ctx: *mut c_void, info: *const RvToolIn
 }
 
 /// Records one tool that the open call of `family` is given, validated:
-/// the rules of a tool's fields are the same for `RV_PACK_NEW` and
+/// the rules of a tool's fields are the same for `RV_PACK_NEW`, `RV_PACK_HELP` and
 /// `RV_PACK_RENDER`. `twice` names a repeated name.
 ///
 /// # Safety
@@ -133,12 +159,51 @@ mod tests {
     //! The Pack functions' rules, through a raw entry point that breaks
     //! one of them at a time.
 
-    use runvil_plugin_sys::RV_ERR_UNSUPPORTED;
+    use runvil_plugin_sys::{RV_ERR_MISUSE, RV_ERR_UNSUPPORTED, RV_OK, RvToolInfo};
     use serde_json::json;
 
     use crate::ToolInfo;
+    use crate::entry::{rv_str, size_field};
     use crate::testing::Failure;
     use crate::testing::fixture::{self, Breach, DELETES};
+    use crate::testing::session::{Verb, open};
+
+    #[test]
+    fn only_pack_help_can_list_generic_schemas() {
+        let tool = ToolInfo::new("fetch", "Fetch data.", json!({}));
+        let json = serde_json::to_string(&tool).unwrap();
+        let info = RvToolInfo {
+            size: size_field::<RvToolInfo>(),
+            reserved: 0,
+            json: rv_str(&json),
+        };
+        let (_, session) = open(Verb::PackHelp, |ctx| {
+            // SAFETY: the open query lends its own context and a live tool.
+            unsafe {
+                assert_eq!(super::help_add_tool(ctx, &raw const info), RV_OK);
+                super::help_add_tool(ctx, &raw const info)
+            }
+        });
+        assert_eq!(session.tools, [tool]);
+        assert_eq!(
+            session.misuse,
+            Some("two tools of one Pack help query share a name")
+        );
+        let (status, session) = open(Verb::PackHelp, |ctx| {
+            super::reject_tool(ctx, &raw const info)
+        });
+        assert_eq!(status, RV_ERR_MISUSE);
+        assert_eq!(session.tools, Vec::<ToolInfo>::new());
+        let (status, session) = open(Verb::PackNew, |ctx| {
+            // SAFETY: `info` is live; the callback must reject this verb.
+            unsafe { super::help_add_tool(ctx, &raw const info) }
+        });
+        assert_eq!(status, RV_ERR_MISUSE);
+        assert_eq!(
+            session.misuse,
+            Some("a help function was called outside RV_PACK_HELP")
+        );
+    }
 
     #[test]
     fn an_instance_that_follows_the_contract_is_made_and_deleted_once() {

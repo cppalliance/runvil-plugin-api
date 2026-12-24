@@ -941,8 +941,10 @@ mod tests {
         let mut call = RvCall {
             size: size_field::<RvCall>(),
             verb: RV_TOOL_CALL,
-            host: ptr::null(),
+            host: &raw const crate::testing::HOST,
             plugin: ptr::null_mut(),
+            plugin_host: ptr::null_mut(),
+            plugin_run: ptr::null_mut(),
             pack_run: ptr::null_mut(),
             args: ptr::null(),
             tool_call: ptr::null_mut(),

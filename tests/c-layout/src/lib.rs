@@ -27,18 +27,19 @@ mod tests {
         RV_FILE_ERROR_IO, RV_FILE_ERROR_IS_A_DIRECTORY, RV_FILE_ERROR_NOT_A_DIRECTORY,
         RV_FILE_ERROR_NOT_EMPTY, RV_FILE_ERROR_NOT_FOUND, RV_FILE_ERROR_OTHER,
         RV_FILE_TYPE_DIRECTORY, RV_FILE_TYPE_FILE, RV_FILE_TYPE_OTHER, RV_FILE_TYPE_SYMLINK,
-        RV_FUNCTION, RV_INTEGER, RV_LIGHTUSERDATA, RV_MAX_HELP, RV_MAX_LINE, RV_MAX_NAME,
-        RV_MAX_PATH, RV_MAX_RESULT, RV_MAX_TOOL_JSON, RV_MAX_TOOL_TEXT, RV_MAX_USER_VALUES,
-        RV_MAX_VALUES, RV_MAX_WRITE, RV_NIL, RV_NULL, RV_NUMBER, RV_OK, RV_OPAQUE, RV_PACK_DELETE,
-        RV_PACK_HELP, RV_PACK_NEW, RV_PACK_OPEN, RV_PACK_RENDER, RV_PENDING, RV_PLUGIN_LOAD,
-        RV_PLUGIN_UNLOAD, RV_RESULT_BACKEND, RV_RESULT_INVALID_ARGUMENTS, RV_RESULT_OTHER,
-        RV_RESULT_TRANSPORT, RV_RESULT_TRUSTED, RV_RESULT_UNTRUSTED, RV_STRING, RV_TABLE,
-        RV_TABLE_LIST, RV_TOOL_CALL, RV_TOOL_CANCEL, RV_USERDATA, RvBytes, RvCall, RvCaller, RvCx,
+        RV_FUNCTION, RV_HOST_ATTACH, RV_HOST_DETACH, RV_INTEGER, RV_LIGHTUSERDATA, RV_MAX_HELP,
+        RV_MAX_LINE, RV_MAX_NAME, RV_MAX_PATH, RV_MAX_RESULT, RV_MAX_TOOL_JSON, RV_MAX_TOOL_TEXT,
+        RV_MAX_USER_VALUES, RV_MAX_VALUES, RV_MAX_WRITE, RV_NIL, RV_NULL, RV_NUMBER, RV_OK,
+        RV_OPAQUE, RV_PACK_DELETE, RV_PACK_HELP, RV_PACK_NEW, RV_PACK_OPEN, RV_PACK_RENDER,
+        RV_PENDING, RV_PLUGIN_LOAD, RV_PLUGIN_UNLOAD, RV_RESULT_BACKEND,
+        RV_RESULT_INVALID_ARGUMENTS, RV_RESULT_OTHER, RV_RESULT_TRANSPORT, RV_RESULT_TRUSTED,
+        RV_RESULT_UNTRUSTED, RV_RUN_BEGIN, RV_RUN_END, RV_STRING, RV_TABLE, RV_TABLE_LIST,
+        RV_TOOL_CALL, RV_TOOL_CANCEL, RV_USERDATA, RvAttachArgs, RvBytes, RvCall, RvCaller, RvCx,
         RvDirEntries, RvDirEntry, RvFileAnswer, RvFileError, RvFileErrorKind, RvFileType,
         RvFunctionInfo, RvHost, RvIter, RvKind, RvLoadArgs, RvLua, RvMark, RvMethod,
         RvPackHelpArgs, RvPackInfo, RvPackNewArgs, RvPackOpenArgs, RvPackRenderArgs, RvPluginInfo,
-        RvResultKind, RvStat, RvStatus, RvStr, RvToolCallArgs, RvToolInfo, RvToolResult,
-        RvUserdataType, RvValue, RvVerb, RvWaker,
+        RvResultKind, RvRunBeginArgs, RvStat, RvStatus, RvStr, RvToolCallArgs, RvToolInfo,
+        RvToolResult, RvUserdataType, RvValue, RvVerb, RvWaker,
     };
 
     /// One entry of the table in `layout.c`.
@@ -55,6 +56,8 @@ mod tests {
         fn runvil_plugin(call: *mut RvCall) -> RvStatus;
         /// `sizeof(RvCall)` as C++ sees it.
         safe fn rv_cpp_size_of_call() -> usize;
+        safe fn rv_cpp_size_of_attach_args() -> usize;
+        safe fn rv_cpp_size_of_run_begin_args() -> usize;
         /// sizeof(RvPackRenderArgs) as C++ sees it.
         safe fn rv_cpp_size_of_pack_render_args() -> usize;
         /// offsetof(RvPackRenderArgs, add_tool) as C++ sees it.
@@ -205,6 +208,16 @@ mod tests {
             offset!(RvLoadArgs, refuse),
             offset!(RvLoadArgs, describe_plugin),
             offset!(RvLoadArgs, insert_pack),
+            size!(RvAttachArgs),
+            offset!(RvAttachArgs, size),
+            offset!(RvAttachArgs, reserved),
+            offset!(RvAttachArgs, ctx),
+            offset!(RvAttachArgs, refuse),
+            size!(RvRunBeginArgs),
+            offset!(RvRunBeginArgs, size),
+            offset!(RvRunBeginArgs, reserved),
+            offset!(RvRunBeginArgs, ctx),
+            offset!(RvRunBeginArgs, refuse),
             size!(RvPackNewArgs),
             offset!(RvPackNewArgs, size),
             offset!(RvPackNewArgs, reserved),
@@ -339,6 +352,7 @@ mod tests {
             offset!(RvPackHelpArgs, tool),
             offset!(RvPackHelpArgs, refuse),
             offset!(RvPackHelpArgs, set_help),
+            offset!(RvPackHelpArgs, add_tool),
             size!(RvCall),
             offset!(RvCall, size),
             offset!(RvCall, verb),
@@ -347,6 +361,8 @@ mod tests {
             offset!(RvCall, pack_run),
             offset!(RvCall, args),
             offset!(RvCall, tool_call),
+            offset!(RvCall, plugin_host),
+            offset!(RvCall, plugin_run),
         ]
     }
 
@@ -371,6 +387,10 @@ mod tests {
             value!(RV_PACK_RENDER),
             value!(RV_PACK_OPEN),
             value!(RV_PACK_HELP),
+            value!(RV_HOST_ATTACH),
+            value!(RV_HOST_DETACH),
+            value!(RV_RUN_BEGIN),
+            value!(RV_RUN_END),
             value!(RV_RESULT_UNTRUSTED),
             value!(RV_RESULT_TRUSTED),
             value!(RV_RESULT_INVALID_ARGUMENTS),
@@ -455,6 +475,8 @@ mod tests {
     #[test]
     fn cpp_sees_the_same_call_and_reaches_the_c_entry_point() {
         assert_eq!(rv_cpp_size_of_call(), size_of::<RvCall>());
+        assert_eq!(rv_cpp_size_of_attach_args(), size_of::<RvAttachArgs>());
+        assert_eq!(rv_cpp_size_of_run_begin_args(), size_of::<RvRunBeginArgs>());
         assert_eq!(rv_cpp_size_of_lua(), size_of::<RvLua>());
         assert_eq!(rv_cpp_size_of_pack_open_args(), size_of::<RvPackOpenArgs>());
         assert_eq!(rv_cpp_size_of_pack_help_args(), size_of::<RvPackHelpArgs>());

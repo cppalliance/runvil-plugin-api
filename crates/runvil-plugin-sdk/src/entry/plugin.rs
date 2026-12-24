@@ -12,16 +12,11 @@ use runvil_plugin_sys::{
 use super::{args, contain, panic_message, refuse, rv_str, size_field};
 use crate::{Plugin, Refusal};
 
-/// Answers `RV_PLUGIN_LOAD`: checks the Host's version, then the load's
-/// arguments, makes the instance, describes the Plugin once, inserts each
-/// of its Packs, and only then hands the instance to the Host. Every path
-/// that fails frees what it made. The version comes first, so a Host of
-/// another version gets `RV_ERR_UNSUPPORTED` whatever its `args` hold.
+/// Checks the Host's version before reading any verb's arguments or state.
 ///
 /// # Safety
-/// `call` points to a whole `RvCall` whose `host` is NULL or an `RvHost`,
-/// and whose `args` is NULL or an `RvLoadArgs`, that follow the contract.
-pub(super) unsafe fn load<P: Plugin>(call: *mut RvCall) -> RvStatus {
+/// `call` points to a whole `RvCall` whose `host` is NULL or an `RvHost`.
+pub(super) unsafe fn check_host(call: *mut RvCall) -> RvStatus {
     // SAFETY: the caller makes `call` point to a whole `RvCall`.
     let host = unsafe { (*call).host };
     if host.is_null() {
@@ -36,9 +31,19 @@ pub(super) unsafe fn load<P: Plugin>(call: *mut RvCall) -> RvStatus {
     // SAFETY: the struct is long enough for every field this reads, and the
     // Host keeps it alive and unchanged for the call.
     let host = unsafe { &*host };
-    if !speaks(host.api_major, host.api_minor) {
-        return RV_ERR_UNSUPPORTED;
+    if speaks(host.api_major, host.api_minor) {
+        RV_OK
+    } else {
+        RV_ERR_UNSUPPORTED
     }
+}
+
+/// Answers `RV_PLUGIN_LOAD`: makes the instance, describes the Plugin and
+/// inserts each of its Packs before handing the instance to the Host.
+///
+/// # Safety
+/// `call` points to a whole `RvCall` whose `args` is NULL or an `RvLoadArgs`.
+pub(super) unsafe fn load<P: Plugin>(call: *mut RvCall) -> RvStatus {
     // SAFETY: for this verb `args` is NULL or an `RvLoadArgs`.
     let args = match unsafe { args::<RvLoadArgs>(call) } {
         Ok(args) => args,
@@ -345,6 +350,8 @@ mod tests {
             pack_run: ptr::null_mut(),
             args: args.cast(),
             tool_call: ptr::null_mut(),
+            plugin_host: ptr::null_mut(),
+            plugin_run: ptr::null_mut(),
         }
     }
 
@@ -490,7 +497,11 @@ mod tests {
 
     #[test]
     fn an_unload_without_an_instance_is_a_misuse() {
-        let mut call = call(RV_PLUGIN_UNLOAD, ptr::null(), ptr::null());
+        let mut call = call(
+            RV_PLUGIN_UNLOAD,
+            &raw const crate::testing::HOST,
+            ptr::null(),
+        );
         // SAFETY: the entry point checks `plugin` before freeing it.
         assert_eq!(unsafe { entry::<Inert>(&raw mut call) }, RV_ERR_MISUSE);
     }

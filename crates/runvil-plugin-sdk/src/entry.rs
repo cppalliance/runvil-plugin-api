@@ -15,9 +15,9 @@ use std::panic::{self, AssertUnwindSafe};
 use std::slice;
 
 use runvil_plugin_sys::{
-    RV_ERR_MISUSE, RV_ERR_UNSUPPORTED, RV_PACK_DELETE, RV_PACK_HELP, RV_PACK_NEW, RV_PACK_OPEN,
-    RV_PACK_RENDER, RV_PLUGIN_LOAD, RV_PLUGIN_UNLOAD, RV_TOOL_CALL, RV_TOOL_CANCEL, RvCall,
-    RvStatus, RvStr,
+    RV_ERR_MISUSE, RV_ERR_UNSUPPORTED, RV_OK, RV_PACK_DELETE, RV_PACK_HELP, RV_PACK_NEW,
+    RV_PACK_OPEN, RV_PACK_RENDER, RV_PLUGIN_LOAD, RV_PLUGIN_UNLOAD, RV_TOOL_CALL, RV_TOOL_CANCEL,
+    RvCall, RvStatus, RvStr,
 };
 
 use crate::names::{
@@ -76,6 +76,12 @@ pub unsafe extern "C" fn entry<P: Plugin>(call: *mut RvCall) -> RvStatus {
     let size = unsafe { (&raw const (*call).size).read() };
     if (size as usize) < size_of::<RvCall>() {
         return RV_ERR_UNSUPPORTED;
+    }
+    // SAFETY: `size` shows the whole `RvCall` is there and the caller
+    // keeps its Host descriptor live throughout the call.
+    let status = unsafe { plugin::check_host(call) };
+    if status != RV_OK {
+        return status;
     }
     // SAFETY: `size` shows the whole `RvCall` is there.
     let verb = unsafe { (*call).verb };
@@ -267,11 +273,13 @@ mod tests {
         RvCall {
             size: size_field::<RvCall>(),
             verb,
-            host: ptr::null(),
+            host: &raw const crate::testing::HOST,
             plugin: ptr::null_mut(),
             pack_run: ptr::null_mut(),
             args: ptr::null(),
             tool_call: ptr::null_mut(),
+            plugin_host: ptr::null_mut(),
+            plugin_run: ptr::null_mut(),
         }
     }
 
@@ -283,9 +291,8 @@ mod tests {
 
     #[test]
     fn an_unknown_verb_is_unsupported() {
-        let mut call = call(10);
-        // SAFETY: a verb the entry point doesn't know reads nothing but
-        // the call.
+        let mut call = call(u32::MAX);
+        // SAFETY: unknown verbs read only the call and Host version.
         assert_eq!(unsafe { entry::<Inert>(&raw mut call) }, RV_ERR_UNSUPPORTED);
     }
 

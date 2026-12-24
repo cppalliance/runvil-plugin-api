@@ -13,6 +13,14 @@ extern "C" std::size_t rv_cpp_size_of_call(void) {
     return sizeof(RvCall);
 }
 
+extern "C" std::size_t rv_cpp_size_of_attach_args(void) {
+    return sizeof(RvAttachArgs);
+}
+
+extern "C" std::size_t rv_cpp_size_of_run_begin_args(void) {
+    return sizeof(RvRunBeginArgs);
+}
+
 extern "C" std::size_t rv_cpp_size_of_pack_render_args(void) {
     return sizeof(RvPackRenderArgs);
 }

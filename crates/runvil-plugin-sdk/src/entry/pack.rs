@@ -680,7 +680,9 @@ mod tests {
         let mut call = RvCall {
             size: size_field::<RvCall>(),
             verb: RV_PACK_RENDER,
-            host: ptr::null(),
+            host: &raw const testing::HOST,
+            plugin_host: ptr::null_mut(),
+            plugin_run: ptr::null_mut(),
             plugin: ptr::null_mut(),
             pack_run: pack_run.cast(),
             args: (&raw const args).cast(),
@@ -837,7 +839,9 @@ mod tests {
         let mut call = RvCall {
             size: size_field::<RvCall>(),
             verb: RV_PACK_RENDER,
-            host: ptr::null(),
+            host: &raw const testing::HOST,
+            plugin_host: ptr::null_mut(),
+            plugin_run: ptr::null_mut(),
             plugin: ptr::null_mut(),
             pack_run: ptr::null_mut(),
             args: ptr::null(),
@@ -861,7 +865,9 @@ mod tests {
             let mut call = RvCall {
                 size: size_field::<RvCall>(),
                 verb,
-                host: ptr::null(),
+                host: &raw const testing::HOST,
+                plugin_host: ptr::null_mut(),
+                plugin_run: ptr::null_mut(),
                 plugin: ptr::null_mut(),
                 pack_run: ptr::null_mut(),
                 args: ptr::null(),
@@ -1206,7 +1212,9 @@ mod tests {
             let mut call = RvCall {
                 size: size_field::<RvCall>(),
                 verb: RV_PACK_OPEN,
-                host: ptr::null(),
+                host: &raw const testing::HOST,
+                plugin_host: ptr::null_mut(),
+                plugin_run: ptr::null_mut(),
                 plugin: ptr::null_mut(),
                 pack_run: pack_run.cast(),
                 args: (&raw const args).cast(),
@@ -1287,7 +1295,9 @@ mod tests {
         let mut call = RvCall {
             size: size_field::<RvCall>(),
             verb: RV_PACK_HELP,
-            host: ptr::null(),
+            host: &raw const testing::HOST,
+            plugin_host: ptr::null_mut(),
+            plugin_run: ptr::null_mut(),
             plugin: ptr::null_mut(),
             pack_run: ptr::null_mut(),
             args: ptr::null(),
@@ -1309,6 +1319,7 @@ mod tests {
             tool: rv_str(""),
             refuse: record_refusal,
             set_help: noop_set_help,
+            add_tool: record_tool,
         };
         call.args = (&raw const short).cast();
         // SAFETY: `short` is whole; only its `size` field claims less.
@@ -1326,6 +1337,7 @@ mod tests {
             tool: rv_str(""),
             refuse: record_refusal,
             set_help: noop_set_help,
+            add_tool: record_tool,
         };
         call.args = (&raw const bad_utf8).cast();
         // SAFETY: `bad_utf8` points at 1 readable non-UTF-8 byte.

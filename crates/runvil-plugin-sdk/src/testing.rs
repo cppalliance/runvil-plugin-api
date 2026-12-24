@@ -244,7 +244,7 @@ impl Loaded {
     }
 
     /// Sends `RV_PACK_HELP` for the Pack named `pack` (with an empty tool
-    /// name) and returns its prelude help Markdown, or an empty string when
+    /// name) and returns its help Markdown, or an empty string when
     /// none is set or the Plugin answers `RV_ERR_UNSUPPORTED`.
     ///
     /// # Errors
@@ -255,7 +255,18 @@ impl Loaded {
     /// Panics when the Plugin inserted no Pack named `pack`, which the
     /// Harness never asks for.
     pub fn pack_help(&self, pack: &str) -> Result<String, Failure> {
-        self.query_help(pack, "")
+        self.query_help(pack, "").map(|(text, _)| text)
+    }
+
+    /// Returns the Pack's generic schemas from `RV_PACK_HELP`, in order.
+    ///
+    /// # Errors
+    /// Returns the Plugin's refusal, misuse or unexpected status.
+    ///
+    /// # Panics
+    /// Panics when the Plugin inserted no Pack named `pack`.
+    pub fn pack_tools(&self, pack: &str) -> Result<Vec<ToolInfo>, Failure> {
+        self.query_help(pack, "").map(|(_, tools)| tools)
     }
 
     /// Sends `RV_PACK_HELP` for the tool named `tool` inside the Pack named
@@ -270,11 +281,11 @@ impl Loaded {
     /// Panics when the Plugin inserted no Pack named `pack`, which the
     /// Harness never asks for.
     pub fn tool_help(&self, pack: &str, tool: &str) -> Result<String, Failure> {
-        self.query_help(pack, tool)
+        self.query_help(pack, tool).map(|(text, _)| text)
     }
 
     /// Sends `RV_PACK_HELP` for `(pack, tool)` on the loaded Plugin instance.
-    fn query_help(&self, pack: &str, tool: &str) -> Result<String, Failure> {
+    fn query_help(&self, pack: &str, tool: &str) -> Result<(String, Vec<ToolInfo>), Failure> {
         assert!(
             self.packs.iter().any(|inserted| inserted.name == pack),
             "the Plugin inserted no Pack named {pack}"
@@ -289,6 +300,11 @@ impl Loaded {
                 tool: rv_str(tool),
                 refuse: pack::help_refuse,
                 set_help: pack::set_help,
+                add_tool: if tool.is_empty() {
+                    pack::help_add_tool
+                } else {
+                    pack::reject_tool
+                },
             };
             call.args = (&raw const args).cast();
             // SAFETY: `load_entry`'s caller guaranteed `entry` follows the
@@ -297,10 +313,13 @@ impl Loaded {
             unsafe { (self.entry)(&raw mut call) }
         });
         if status == RV_ERR_UNSUPPORTED && session.refusal.is_none() && session.misuse.is_none() {
-            return Ok(String::new());
+            return Ok((String::new(), Vec::new()));
         }
         session.rejection(status)?;
-        Ok(session.help.take().unwrap_or_default())
+        Ok((
+            session.help.take().unwrap_or_default(),
+            mem::take(&mut session.tools),
+        ))
     }
 
     /// What the waker of one more tool call points at. This value keeps
@@ -776,7 +795,7 @@ pub enum Failure {
 }
 
 /// The `RvHost` every call hands the Plugin.
-static HOST: RvHost = RvHost {
+pub(crate) static HOST: RvHost = RvHost {
     size: size_field::<RvHost>(),
     api_major: RV_API_MAJOR,
     api_minor: RV_API_MINOR,
@@ -794,5 +813,7 @@ fn new_call(verb: u32, plugin: *mut c_void) -> RvCall {
         pack_run: ptr::null_mut(),
         args: ptr::null(),
         tool_call: ptr::null_mut(),
+        plugin_host: ptr::null_mut(),
+        plugin_run: ptr::null_mut(),
     }
 }

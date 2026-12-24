@@ -9,11 +9,11 @@
 //!
 //! # The contract
 //!
-//! - Every call passes an [`RvCall`] that names a verb. The call carries
-//!   three pointers that belong to the Plugin, which the Host stores and
-//!   passes back and never reads through: `plugin`, the Plugin instance;
-//!   `pack_run`, one run's instance of a Pack; and `tool_call`, the state
-//!   one tool call keeps between its steps.
+//! - Every call passes an [`RvCall`] that names a verb. The Plugin owns
+//!   five opaque pointers: `plugin` for the load, `plugin_host` for one
+//!   Host attachment, `plugin_run` for one execution, `pack_run` for one
+//!   Pack in that execution and `tool_call` for one tool call. The Host
+//!   stores and returns these pointers without reading through them.
 //! - [`RvHost`] holds only what is true on every call: the contract version
 //!   the Host speaks. Each function a Plugin may call back belongs to one
 //!   verb and sits in that verb's arguments struct, behind `call->args`,
@@ -57,16 +57,36 @@
 //!   instance's native prelude in a section VM, setting globals on the
 //!   prelude environment `env` through the [`RvLua`] table. A Pack with no
 //!   native prelude answers [`RV_ERR_UNSUPPORTED`].
-//! - [`RV_PACK_HELP`] (9), with an [`RvPackHelpArgs`]: queries the Plugin
-//!   instance (`call->plugin`, with no `call->pack_run`) for UTF-8 Markdown
-//!   documentation of a Pack's Lua or native prelude (`tool` empty) or of
-//!   one tool's prompt-authoring notes (`tool` non-empty), handed back
-//!   through `set_help`. A Plugin with no help answers [`RV_ERR_UNSUPPORTED`]
-//!   or returns [`RV_OK`] without calling `set_help`.
+//! - [`RV_PACK_HELP`] (9), with an [`RvPackHelpArgs`]: queries only the
+//!   loaded Plugin. An empty `tool` requests Pack Markdown via `set_help`
+//!   and generic schemas via `add_tool`. A named tool requests only its
+//!   authoring notes via `set_help`. A Plugin may answer [`RV_ERR_UNSUPPORTED`]
+//!   or [`RV_OK`] with no callbacks when it has nothing to document.
+//! - [`RV_HOST_ATTACH`] (10), with an [`RvAttachArgs`]: attaches one Host
+//!   to the loaded Plugin and may set `call->plugin_host`.
+//! - [`RV_HOST_DETACH`] (11), with no arguments: frees `call->plugin_host`.
+//! - [`RV_RUN_BEGIN`] (12), with an [`RvRunBeginArgs`]: begins one execution
+//!   on an attachment and may set `call->plugin_run`.
+//! - [`RV_RUN_END`] (13), with no arguments: frees `call->plugin_run`.
 //!
 //! A Plugin answers a verb it does not know with [`RV_ERR_UNSUPPORTED`].
-//! [`RV_PLUGIN_UNLOAD`], [`RV_PACK_DELETE`], and [`RV_TOOL_CANCEL`] return
-//! [`RV_OK`], and the Host ignores their status.
+//! [`RV_PLUGIN_UNLOAD`], [`RV_HOST_DETACH`], [`RV_RUN_END`],
+//! [`RV_PACK_DELETE`] and [`RV_TOOL_CANCEL`] return [`RV_OK`], and the
+//! Host ignores their status.
+//!
+//! # Hosts and executions
+//!
+//! - A load can serve several Hosts, even with gaps between attachments.
+//!   Each Host attaches once per Plugin, including one with zero Packs.
+//!   It begins a run at the first eligible Pack of each execution. All
+//!   that Plugin's Packs in the execution share this run. Concurrent
+//!   executions of the same prompt get separate runs.
+//! - Attach and begin return promptly. Each may decline via `refuse`.
+//!   A rejected attachment affects only that Host. A rejected begin
+//!   affects all that Plugin's Packs in this execution.
+//! - The Host passes back the same attachment and run on Pack creation,
+//!   render, open, tool steps, cancel and Pack deletion. Stateless Plugins
+//!   return [`RV_OK`] with NULL pointers and still receive teardown calls.
 //!
 //! # Packs
 //!
@@ -92,13 +112,17 @@
 //! - [`RV_PACK_NEW`] runs while the Host prepares a run, so it returns
 //!   promptly: it does not block and does no I/O. What is costly to make
 //!   belongs in the Plugin instance, which every run shares.
-//! - [`RV_PACK_HELP`] runs on the Plugin instance (`call->plugin`) on the
-//!   cold path when a Host asks for documentation, without making a Pack
-//!   instance. It returns promptly, does not block, does no I/O, and keeps
-//!   nothing past the call. The Plugin calls `set_help` at most once with
-//!   UTF-8 Markdown of at most [`RV_MAX_HELP`] bytes. Pack help documents
-//!   the Pack's Lua and native preludes; tool help documents extra
-//!   prompt-authoring notes for one tool without repeating its schema.
+//! - [`RV_PACK_HELP`] can run before any Host attaches. It needs only
+//!   `call->plugin`, returns promptly, does no I/O and keeps nothing.
+//!   Call `set_help` at most once with up to [`RV_MAX_HELP`] bytes of
+//!   UTF-8 Markdown. Describe capabilities independently of the model.
+//!   A dynamic Pack can explain its tools in prose. For generic schemas
+//!   use `add_tool` with the same validation as [`RV_PACK_NEW`], which
+//!   runs only for execution. Named tool notes supplement the schema.
+//! - At render time a Plugin may shorten tool descriptions for a smaller
+//!   context window or adapt metadata to the model. Keep the catalog
+//!   schema for a retained name. Render-only names are model-specific.
+//!   A render requires an offered catalog tool, which may be `model_only_call`.
 //!
 //! # Renders
 //!
@@ -272,15 +296,17 @@
 //! - [`RV_PLUGIN_LOAD`] runs on the thread on which the Host loads the
 //!   Plugin. Every other verb may come on any thread, and the steps of one
 //!   tool call may come on different threads.
-//! - Calls may run at the same time on different threads, with three
-//!   exceptions. No two steps of one tool call run at the same time, and
+//! - Calls may run at the same time on different threads, with the
+//!   following exceptions. No two steps of one tool call run at the same time, and
 //!   [`RV_TOOL_CANCEL`] runs beside no step of its call.
 //!   [`RV_PACK_DELETE`] comes after every tool call and every render of
 //!   its `pack_run` has ended, and runs beside no call that names it. So
 //!   [`RV_PACK_RENDER`] may run beside tool calls of its `pack_run` and
 //!   beside another render of it.
-//!   [`RV_PLUGIN_UNLOAD`] comes after every Pack instance of the Plugin is
-//!   deleted, and runs beside no other call.
+//!   [`RV_RUN_END`] follows all Pack deletions for its run. [`RV_HOST_DETACH`]
+//!   follows all run ends for its attachment. Each waits for all calls
+//!   on that scope, while other scopes can continue. [`RV_PLUGIN_UNLOAD`]
+//!   follows every detach and runs beside no other call.
 //! - The functions in a verb's arguments struct answer only while that
 //!   call runs, only on its thread, and only for its `ctx`. Any other use
 //!   returns [`RV_ERR_MISUSE`], and so does a function called against its
@@ -317,6 +343,11 @@
 //!   frees whatever it made before it returns on every such path. A load
 //!   that succeeds is unloaded later, even if the Host then drops the
 //!   Plugin, for example because its name repeats one already loaded.
+//! - Each successful [`RV_HOST_ATTACH`] gets one [`RV_HOST_DETACH`] and
+//!   each successful [`RV_RUN_BEGIN`] gets one [`RV_RUN_END`], even for
+//!   NULL state or if all Pack creations fail. On refusal, misuse or a
+//!   status other than [`RV_OK`], free the new state before returning;
+//!   the Host sends the matching teardown only on success.
 //! - An [`RV_PACK_NEW`] the Host rejects gets no [`RV_PACK_DELETE`]: a
 //!   refusal, a misuse, or a status other than [`RV_OK`]. The Plugin frees
 //!   whatever it made before it returns on every such path. One that
@@ -344,9 +375,8 @@
 //! - [`RV_ERR_TYPE`] (3) means a value had the wrong [`RvKind`] or
 //!   [`RvUserdataType`] for an [`RvLua`] call; nothing was raised in Lua.
 //! - [`RV_ERR_MISUSE`] (4) means the caller broke the contract.
-//! - [`RV_ERR_REFUSED`] (5) means the Plugin declined: to load, to make a
-//!   Pack instance, to render a Pack's tools, or to open a Pack's native
-//!   prelude.
+//! - [`RV_ERR_REFUSED`] (5) means the Plugin declined a load, attachment,
+//!   run, Pack creation, render, prelude open or help query.
 //! - [`RV_ERR_UNSUPPORTED`] (6) means the Plugin cannot answer the call: it
 //!   does not know the verb, does not render for [`RV_PACK_RENDER`], has
 //!   no native prelude for [`RV_PACK_OPEN`], the Host reports a version
@@ -414,8 +444,7 @@ pub const RV_ERR_FATAL: RvStatus = 2;
 pub const RV_ERR_TYPE: RvStatus = 3;
 /// The caller broke the contract.
 pub const RV_ERR_MISUSE: RvStatus = 4;
-/// The Plugin declined to load, to make a Pack instance, to render a
-/// Pack's tools, or to open a Pack's native prelude; `refuse` returns it.
+/// The Plugin declined the operation; `refuse` returns it.
 pub const RV_ERR_REFUSED: RvStatus = 5;
 /// The Plugin cannot answer the call: it does not know the verb, it has
 /// no native prelude for [`RV_PACK_OPEN`], it was not built for the Host's
@@ -452,8 +481,19 @@ pub const RV_TOOL_CANCEL: RvVerb = 6;
 pub const RV_PACK_RENDER: RvVerb = 7;
 /// Run a Pack instance's native prelude in a section VM.
 pub const RV_PACK_OPEN: RvVerb = 8;
-/// Query the Plugin for a Pack's prelude help or a tool's authoring notes.
+/// Query the loaded Plugin for model-independent Pack help and generic
+/// schemas or one tool's authoring notes. Describe capabilities independently
+/// of the model. At render time a Plugin may shorten tool descriptions for
+/// a smaller context window or adapt metadata to the model.
 pub const RV_PACK_HELP: RvVerb = 9;
+/// Attach one Host to the loaded Plugin.
+pub const RV_HOST_ATTACH: RvVerb = 10;
+/// Free one Host attachment after all its runs end.
+pub const RV_HOST_DETACH: RvVerb = 11;
+/// Begin one execution shared by this Plugin's Packs.
+pub const RV_RUN_BEGIN: RvVerb = 12;
+/// End one execution after deleting its Packs.
+pub const RV_RUN_END: RvVerb = 13;
 
 /// How a tool call ended, in an [`RvToolResult`]. A fixed-width integer,
 /// as [`RvVerb`] is.
@@ -553,7 +593,7 @@ pub const RV_OPAQUE: RvKind = 10;
 /// The contract's major version, which [`RvHost`] reports.
 pub const RV_API_MAJOR: u32 = 0;
 /// The contract's minor version, which [`RvHost`] reports.
-pub const RV_API_MINOR: u32 = 11;
+pub const RV_API_MINOR: u32 = 12;
 
 /// The most bytes in a name segment, a version, or a wire name.
 pub const RV_MAX_NAME: usize = 64;
@@ -563,7 +603,7 @@ pub const RV_MAX_LINE: usize = 1024;
 pub const RV_MAX_PATH: usize = 4096;
 /// The most bytes in a tool's description, or in a Pack's `lua_prelude`.
 pub const RV_MAX_TOOL_TEXT: usize = 65536;
-/// The most bytes in a Pack's prelude help or a tool's authoring notes.
+/// The most bytes in a Pack's help or a tool's authoring notes.
 pub const RV_MAX_HELP: usize = 131_072;
 /// The most bytes in the JSON text of an [`RvToolInfo`].
 pub const RV_MAX_TOOL_JSON: usize = 262_144;
@@ -783,6 +823,36 @@ pub struct RvLoadArgs {
     /// Inserts one Pack, once for each Pack the Plugin offers. No two
     /// Packs of one Plugin share a name.
     pub insert_pack: unsafe extern "C" fn(ctx: *mut c_void, info: *const RvPackInfo) -> RvStatus,
+}
+
+/// The arguments of [`RV_HOST_ATTACH`].
+#[repr(C)]
+#[derive(Debug)]
+pub struct RvAttachArgs {
+    /// The size of this struct in bytes: `sizeof(RvAttachArgs)`.
+    pub size: u32,
+    /// Zero.
+    pub reserved: u32,
+    /// The Host's context for `refuse` on this call.
+    pub ctx: *mut c_void,
+    /// Declines this attachment at most once, with up to [`RV_MAX_LINE`]
+    /// bytes of UTF-8. Returns [`RV_ERR_REFUSED`].
+    pub refuse: unsafe extern "C" fn(ctx: *mut c_void, reason: RvStr) -> RvStatus,
+}
+
+/// The arguments of [`RV_RUN_BEGIN`].
+#[repr(C)]
+#[derive(Debug)]
+pub struct RvRunBeginArgs {
+    /// The size of this struct in bytes: `sizeof(RvRunBeginArgs)`.
+    pub size: u32,
+    /// Zero.
+    pub reserved: u32,
+    /// The Host's context for `refuse` on this call.
+    pub ctx: *mut c_void,
+    /// Declines this execution at most once, with up to [`RV_MAX_LINE`]
+    /// bytes of UTF-8. Returns [`RV_ERR_REFUSED`].
+    pub refuse: unsafe extern "C" fn(ctx: *mut c_void, reason: RvStr) -> RvStatus,
 }
 
 /// The arguments of [`RV_PACK_NEW`]: the Pack to make an instance of, and
@@ -1373,7 +1443,7 @@ pub struct RvPackHelpArgs {
     /// The name of the Pack, as the Plugin gave it to `insert_pack`.
     pub pack: RvStr,
     /// The tool's name within the Pack, or empty (`{NULL, 0}`) to request
-    /// the Pack's prelude help.
+    /// the Pack's help and generic schemas.
     pub tool: RvStr,
     /// Declines the help query, at most once, with a UTF-8 reason of at
     /// most [`RV_MAX_LINE`] bytes; returns [`RV_ERR_REFUSED`].
@@ -1382,6 +1452,9 @@ pub struct RvPackHelpArgs {
     /// [`RV_MAX_HELP`] bytes. Omit calling it (or pass empty text) when no
     /// help exists for the requested Pack or tool.
     pub set_help: unsafe extern "C" fn(ctx: *mut c_void, help: RvStr) -> RvStatus,
+    /// Adds a generic tool only when `tool` is empty. Names must be unique
+    /// and each tool follows the rules of [`RvPackNewArgs`].
+    pub add_tool: unsafe extern "C" fn(ctx: *mut c_void, info: *const RvToolInfo) -> RvStatus,
 }
 
 /// One call into a Plugin's entry point.
@@ -1406,12 +1479,20 @@ pub struct RvCall {
     /// an [`RvPackNewArgs`] for [`RV_PACK_NEW`], an [`RvPackRenderArgs`]
     /// for [`RV_PACK_RENDER`], an [`RvPackOpenArgs`] for [`RV_PACK_OPEN`],
     /// an [`RvPackHelpArgs`] for [`RV_PACK_HELP`], an [`RvToolCallArgs`]
-    /// for [`RV_TOOL_CALL`], and NULL for every other verb.
+    /// for [`RV_TOOL_CALL`], an [`RvAttachArgs`] for [`RV_HOST_ATTACH`],
+    /// an [`RvRunBeginArgs`] for [`RV_RUN_BEGIN`], and NULL otherwise.
     pub args: *const c_void,
     /// The state of one tool call: NULL going into the call's first
     /// [`RV_TOOL_CALL`], what the last step left on each later step and on
     /// [`RV_TOOL_CANCEL`], and NULL otherwise.
     pub tool_call: *mut c_void,
+    /// NULL going into [`RV_HOST_ATTACH`]. Its output on all run, Pack
+    /// and tool verbs for this Host except [`RV_PACK_HELP`], and on
+    /// [`RV_HOST_DETACH`]. NULL otherwise.
+    pub plugin_host: *mut c_void,
+    /// NULL going into [`RV_RUN_BEGIN`]. Its output on all execution Pack
+    /// and tool verbs and [`RV_RUN_END`]. NULL otherwise.
+    pub plugin_run: *mut c_void,
 }
 
 /// The shape of every Plugin entry point. The header declares the one a
@@ -1436,20 +1517,21 @@ mod tests {
         RV_FILE_ERROR_IO, RV_FILE_ERROR_IS_A_DIRECTORY, RV_FILE_ERROR_NOT_A_DIRECTORY,
         RV_FILE_ERROR_NOT_EMPTY, RV_FILE_ERROR_NOT_FOUND, RV_FILE_ERROR_OTHER,
         RV_FILE_TYPE_DIRECTORY, RV_FILE_TYPE_FILE, RV_FILE_TYPE_OTHER, RV_FILE_TYPE_SYMLINK,
-        RV_FUNCTION, RV_INTEGER, RV_LIGHTUSERDATA, RV_MAX_HELP, RV_MAX_LINE, RV_MAX_NAME,
-        RV_MAX_PATH, RV_MAX_RESULT, RV_MAX_TOOL_JSON, RV_MAX_TOOL_TEXT, RV_MAX_USER_VALUES,
-        RV_MAX_VALUES, RV_MAX_WRITE, RV_NIL, RV_NULL, RV_NUMBER, RV_OK, RV_OPAQUE, RV_PACK_DELETE,
-        RV_PACK_HELP, RV_PACK_NEW, RV_PACK_OPEN, RV_PACK_RENDER, RV_PENDING, RV_PLUGIN_LOAD,
-        RV_PLUGIN_UNLOAD, RV_RESULT_BACKEND, RV_RESULT_INVALID_ARGUMENTS, RV_RESULT_OTHER,
-        RV_RESULT_TRANSPORT, RV_RESULT_TRUSTED, RV_RESULT_UNTRUSTED, RV_STRING, RV_TABLE,
-        RV_TABLE_LIST, RV_TOOL_CALL, RV_TOOL_CANCEL, RV_USERDATA,
+        RV_FUNCTION, RV_HOST_ATTACH, RV_HOST_DETACH, RV_INTEGER, RV_LIGHTUSERDATA, RV_MAX_HELP,
+        RV_MAX_LINE, RV_MAX_NAME, RV_MAX_PATH, RV_MAX_RESULT, RV_MAX_TOOL_JSON, RV_MAX_TOOL_TEXT,
+        RV_MAX_USER_VALUES, RV_MAX_VALUES, RV_MAX_WRITE, RV_NIL, RV_NULL, RV_NUMBER, RV_OK,
+        RV_OPAQUE, RV_PACK_DELETE, RV_PACK_HELP, RV_PACK_NEW, RV_PACK_OPEN, RV_PACK_RENDER,
+        RV_PENDING, RV_PLUGIN_LOAD, RV_PLUGIN_UNLOAD, RV_RESULT_BACKEND,
+        RV_RESULT_INVALID_ARGUMENTS, RV_RESULT_OTHER, RV_RESULT_TRANSPORT, RV_RESULT_TRUSTED,
+        RV_RESULT_UNTRUSTED, RV_RUN_BEGIN, RV_RUN_END, RV_STRING, RV_TABLE, RV_TABLE_LIST,
+        RV_TOOL_CALL, RV_TOOL_CANCEL, RV_USERDATA,
     };
     #[cfg(target_pointer_width = "64")]
     use super::{
-        RvBytes, RvCall, RvCx, RvDirEntries, RvDirEntry, RvFileAnswer, RvFileError, RvFunctionInfo,
-        RvHost, RvIter, RvLoadArgs, RvLua, RvMark, RvMethod, RvPackHelpArgs, RvPackInfo,
-        RvPackNewArgs, RvPackOpenArgs, RvPackRenderArgs, RvPluginInfo, RvStat, RvStr,
-        RvToolCallArgs, RvToolInfo, RvToolResult, RvUserdataType, RvValue, RvWaker,
+        RvAttachArgs, RvBytes, RvCall, RvCx, RvDirEntries, RvDirEntry, RvFileAnswer, RvFileError,
+        RvFunctionInfo, RvHost, RvIter, RvLoadArgs, RvLua, RvMark, RvMethod, RvPackHelpArgs,
+        RvPackInfo, RvPackNewArgs, RvPackOpenArgs, RvPackRenderArgs, RvPluginInfo, RvRunBeginArgs,
+        RvStat, RvStr, RvToolCallArgs, RvToolInfo, RvToolResult, RvUserdataType, RvValue, RvWaker,
     };
 
     #[test]
@@ -1557,6 +1639,21 @@ mod tests {
         assert_eq!(offset_of!(RvLoadArgs, refuse), 16);
         assert_eq!(offset_of!(RvLoadArgs, describe_plugin), 24);
         assert_eq!(offset_of!(RvLoadArgs, insert_pack), 32);
+    }
+
+    #[test]
+    #[cfg(target_pointer_width = "64")]
+    fn the_scope_arguments_keep_their_layout() {
+        assert_eq!(size_of::<RvAttachArgs>(), 24);
+        assert_eq!(offset_of!(RvAttachArgs, size), 0);
+        assert_eq!(offset_of!(RvAttachArgs, reserved), 4);
+        assert_eq!(offset_of!(RvAttachArgs, ctx), 8);
+        assert_eq!(offset_of!(RvAttachArgs, refuse), 16);
+        assert_eq!(size_of::<RvRunBeginArgs>(), 24);
+        assert_eq!(offset_of!(RvRunBeginArgs, size), 0);
+        assert_eq!(offset_of!(RvRunBeginArgs, reserved), 4);
+        assert_eq!(offset_of!(RvRunBeginArgs, ctx), 8);
+        assert_eq!(offset_of!(RvRunBeginArgs, refuse), 16);
     }
 
     #[test]
@@ -1707,7 +1804,7 @@ mod tests {
         assert_eq!(offset_of!(RvPackOpenArgs, lua), 56);
         assert_eq!(offset_of!(RvPackOpenArgs, refuse), 64);
 
-        assert_eq!(size_of::<RvPackHelpArgs>(), 64);
+        assert_eq!(size_of::<RvPackHelpArgs>(), 72);
         assert_eq!(offset_of!(RvPackHelpArgs, size), 0);
         assert_eq!(offset_of!(RvPackHelpArgs, reserved), 4);
         assert_eq!(offset_of!(RvPackHelpArgs, ctx), 8);
@@ -1715,12 +1812,13 @@ mod tests {
         assert_eq!(offset_of!(RvPackHelpArgs, tool), 32);
         assert_eq!(offset_of!(RvPackHelpArgs, refuse), 48);
         assert_eq!(offset_of!(RvPackHelpArgs, set_help), 56);
+        assert_eq!(offset_of!(RvPackHelpArgs, add_tool), 64);
     }
 
     #[test]
     #[cfg(target_pointer_width = "64")]
     fn the_call_keeps_its_layout() {
-        assert_eq!(size_of::<RvCall>(), 48);
+        assert_eq!(size_of::<RvCall>(), 64);
         assert_eq!(offset_of!(RvCall, size), 0);
         assert_eq!(offset_of!(RvCall, verb), 4);
         assert_eq!(offset_of!(RvCall, host), 8);
@@ -1728,6 +1826,8 @@ mod tests {
         assert_eq!(offset_of!(RvCall, pack_run), 24);
         assert_eq!(offset_of!(RvCall, args), 32);
         assert_eq!(offset_of!(RvCall, tool_call), 40);
+        assert_eq!(offset_of!(RvCall, plugin_host), 48);
+        assert_eq!(offset_of!(RvCall, plugin_run), 56);
     }
 
     #[test]
@@ -1807,6 +1907,10 @@ mod tests {
         assert_eq!(RV_PACK_RENDER, 7);
         assert_eq!(RV_PACK_OPEN, 8);
         assert_eq!(RV_PACK_HELP, 9);
+        assert_eq!(RV_HOST_ATTACH, 10);
+        assert_eq!(RV_HOST_DETACH, 11);
+        assert_eq!(RV_RUN_BEGIN, 12);
+        assert_eq!(RV_RUN_END, 13);
     }
 
     #[test]
