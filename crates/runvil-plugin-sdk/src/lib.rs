@@ -25,17 +25,25 @@
 //!     fn new_pack(&self, _pack: &str) -> Result<Box<dyn Pack>, Refusal> {
 //!         Ok(Box::new(Greeter))
 //!     }
+//!
+//!     fn tools(&self, _pack: &str) -> Vec<ToolInfo> {
+//!         greeting_tools()
+//!     }
+//! }
+//!
+//! fn greeting_tools() -> Vec<ToolInfo> {
+//!     vec![ToolInfo::new(
+//!         "greet",
+//!         "Returns a greeting.",
+//!         serde_json::json!({"type": "object", "properties": {}}),
+//!     )]
 //! }
 //!
 //! struct Greeter;
 //!
 //! impl Pack for Greeter {
 //!     fn tools(&self) -> Vec<ToolInfo> {
-//!         vec![ToolInfo::new(
-//!             "greet",
-//!             "Returns a greeting.",
-//!             serde_json::json!({"type": "object", "properties": {}}),
-//!         )]
+//!         greeting_tools()
 //!     }
 //!
 //!     fn call<'a>(&'a self, _call: ToolCall<'a>) -> BoxFuture<'a, Result<ToolOutput, ToolError>> {
@@ -204,6 +212,15 @@ pub trait Plugin: Send + Sync + Sized + 'static {
             "the Plugin {} makes no instance of the Pack {pack}",
             Self::NAME
         )))
+    }
+
+    /// Generic schemas for `pack` in model-independent help. The Host can
+    /// ask before attaching, without making a Pack or rendering tools.
+    /// Share static schema constructors with [`Pack::tools`]. Dynamic
+    /// Packs can describe capabilities in [`PackInfo::help`] instead.
+    fn tools(&self, pack: &str) -> Vec<ToolInfo> {
+        let _ = pack;
+        Vec::new()
     }
 
     /// Optional UTF-8 Markdown prompt-authoring notes for the tool named

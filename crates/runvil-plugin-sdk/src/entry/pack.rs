@@ -84,7 +84,7 @@ type AddTool = unsafe extern "C" fn(*mut c_void, *const RvToolInfo) -> RvStatus;
 ///
 /// # Safety
 /// `add_tool` and `ctx` come from the arguments struct of the
-/// `RV_PACK_NEW` or `RV_PACK_RENDER` call open on this thread.
+/// `RV_PACK_NEW`, `RV_PACK_HELP` or `RV_PACK_RENDER` call open on this thread.
 unsafe fn add_tools(add_tool: AddTool, ctx: *mut c_void, tools: &[ToolInfo]) -> RvStatus {
     for tool in tools {
         let Ok(json) = serde_json::to_string(tool) else {
@@ -249,10 +249,8 @@ pub(super) unsafe fn open(call: *mut RvCall) -> RvStatus {
     }
 }
 
-/// Answers `RV_PACK_HELP`: looks up the Pack's static prelude help when
-/// `args.tool` is empty, or calls [`Plugin::tool_help`] when `args.tool` is
-/// non-empty, handing any non-empty Markdown to `args.set_help`. A panic in
-/// `tool_help` becomes a refusal through `args.refuse`.
+/// Answers `RV_PACK_HELP` with Pack prose and generic schemas or one
+/// tool's notes. Both queries need only the loaded Plugin.
 ///
 /// # Safety
 /// `call` points to a whole `RvCall` whose `plugin` is NULL or the pointer
@@ -260,8 +258,14 @@ pub(super) unsafe fn open(call: *mut RvCall) -> RvStatus {
 /// follows the contract.
 pub(super) unsafe fn help<P: Plugin>(call: *mut RvCall) -> RvStatus {
     // SAFETY: the caller makes `call` point to a whole `RvCall`.
-    let plugin = unsafe { (*call).plugin }.cast::<P>();
-    if plugin.is_null() {
+    let query = unsafe { &*call };
+    let plugin = query.plugin.cast::<P>();
+    if plugin.is_null()
+        || !query.plugin_host.is_null()
+        || !query.plugin_run.is_null()
+        || !query.pack_run.is_null()
+        || !query.tool_call.is_null()
+    {
         return RV_ERR_MISUSE;
     }
     // SAFETY: for this verb `args` is NULL or an `RvPackHelpArgs`.
@@ -274,34 +278,40 @@ pub(super) unsafe fn help<P: Plugin>(call: *mut RvCall) -> RvStatus {
     let (Some(pack), Some(tool)) = (pack, tool) else {
         return RV_ERR_MISUSE;
     };
-    let text = if tool.is_empty() {
-        P::PACKS
-            .iter()
-            .find(|info| info.name == pack)
-            .map_or("", |info| info.help)
-    } else {
-        // SAFETY: a non-NULL `plugin` is the instance a successful load set,
-        // which the Host unloads only after this call returns.
-        let plugin = unsafe { &*plugin };
-        match panic::catch_unwind(AssertUnwindSafe(|| plugin.tool_help(pack, tool))) {
-            Ok(text) => text,
-            Err(payload) => {
-                let refusal = Refusal::new(format!(
-                    "the Plugin panicked while returning help: {}",
-                    panic_message(&*payload)
-                ));
-                contain(move || drop(payload));
-                // SAFETY: `args` belongs to the open call.
-                return unsafe { refuse(args.refuse, args.ctx, &refusal) };
-            }
+    // SAFETY: the Host keeps the loaded Plugin alive throughout the query.
+    let plugin = unsafe { &*plugin };
+    let answer = panic::catch_unwind(AssertUnwindSafe(|| {
+        if tool.is_empty() {
+            let text = P::PACKS
+                .iter()
+                .find(|info| info.name == pack)
+                .map_or("", |info| info.help);
+            (text, plugin.tools(pack))
+        } else {
+            (plugin.tool_help(pack, tool), Vec::new())
+        }
+    }));
+    let (text, tools) = match answer {
+        Ok(answer) => answer,
+        Err(payload) => {
+            let refusal = Refusal::new(format!(
+                "the Plugin panicked while returning help: {}",
+                panic_message(&*payload)
+            ));
+            contain(move || drop(payload));
+            // SAFETY: `args` belongs to the open call.
+            return unsafe { refuse(args.refuse, args.ctx, &refusal) };
         }
     };
-    if text.is_empty() {
-        return RV_OK;
+    if !text.is_empty() {
+        // SAFETY: `text` outlives this callback on the open query.
+        let status = unsafe { (args.set_help)(args.ctx, rv_str(text)) };
+        if status != RV_OK {
+            return status;
+        }
     }
-    // SAFETY: `args` belongs to the open call, this is its thread, and `text`
-    // outlives the call to `set_help`.
-    unsafe { (args.set_help)(args.ctx, rv_str(text)) }
+    // SAFETY: the open query lends its own callback and context.
+    unsafe { add_tools(args.add_tool, args.ctx, &tools) }
 }
 
 /// Answers `RV_PACK_DELETE`: drops the instance `RV_PACK_NEW` set,
@@ -1252,10 +1262,21 @@ mod tests {
                 .description("Has prelude help and tool help")
                 .help("# acme/docs Prelude\n\nUse `docs.ping()`.\n"),
             PackInfo::new("acme/bare"),
+            PackInfo::new("acme/broken"),
+            PackInfo::new("acme/panics"),
         ];
 
         fn load() -> Result<Documented, Refusal> {
             Ok(Documented)
+        }
+
+        fn tools(&self, pack: &str) -> Vec<ToolInfo> {
+            match pack {
+                "acme/docs" => offered(),
+                "acme/broken" => vec![ToolInfo::new("bad", "Broken", json!([]))],
+                "acme/panics" => panic!("schema boom"),
+                _ => Vec::new(),
+            }
         }
 
         fn tool_help(&self, pack: &str, tool: &str) -> &str {
@@ -1265,6 +1286,30 @@ mod tests {
                 _ => "",
             }
         }
+    }
+
+    #[test]
+    fn help_uses_generic_schemas_even_when_the_factory_refuses() {
+        let loaded = testing::load::<Documented>().unwrap();
+        assert_eq!(loaded.pack_tools("acme/docs"), Ok(offered()));
+        assert_eq!(loaded.pack_tools("acme/bare"), Ok(Vec::new()));
+        assert_eq!(
+            loaded.pack_tools("acme/broken"),
+            Err(Failure::Misused(
+                "the tool's input schema is not a JSON object"
+            ))
+        );
+        assert_eq!(
+            loaded.pack_help("acme/panics"),
+            Err(Failure::Refused(
+                "the Plugin panicked while returning help: schema boom".into()
+            ))
+        );
+        assert_eq!(loaded.tool_help("acme/panics", "fetch"), Ok(String::new()));
+        assert!(matches!(
+            loaded.new_pack("acme/docs"),
+            Err(Failure::Refused(_))
+        ));
     }
 
     #[test]

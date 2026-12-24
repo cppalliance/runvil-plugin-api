@@ -32,6 +32,18 @@ impl Plugin for Hello {
     fn new_pack(&self, _pack: &str) -> Result<Box<dyn Pack>, Refusal> {
         Ok(Box::new(Greeter))
     }
+
+    fn tools(&self, _pack: &str) -> Vec<ToolInfo> {
+        greeting_tools()
+    }
+}
+
+fn greeting_tools() -> Vec<ToolInfo> {
+    vec![ToolInfo::new(
+        "greet",
+        "Returns a greeting.",
+        serde_json::json!({"type": "object", "properties": {}}),
+    )]
 }
 
 /// One run's instance of the Pack `acme/hello`. A real Pack keeps here
@@ -40,11 +52,7 @@ struct Greeter;
 
 impl Pack for Greeter {
     fn tools(&self) -> Vec<ToolInfo> {
-        vec![ToolInfo::new(
-            "greet",
-            "Returns a greeting.",
-            serde_json::json!({"type": "object", "properties": {}}),
-        )]
+        greeting_tools()
     }
 
     fn call<'a>(&'a self, _call: ToolCall<'a>) -> BoxFuture<'a, Result<ToolOutput, ToolError>> {
@@ -81,7 +89,9 @@ mod tests {
     #[test]
     fn the_pack_offers_greet_and_a_call_returns_the_greeting() {
         let loaded = testing::load::<Hello>().unwrap();
+        let documented = loaded.pack_tools("acme/hello").unwrap();
         let pack = loaded.new_pack("acme/hello").unwrap();
+        assert_eq!(documented, pack.tools());
         assert_eq!(
             pack.tools(),
             [ToolInfo::new(

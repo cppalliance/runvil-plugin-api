@@ -33,16 +33,18 @@ pub struct PackInfo {
     /// Optional Lua source run after [`Pack::open`] in the Pack's prelude
     /// environment, at most 65536 bytes. Empty unless set.
     pub lua_prelude: &'static str,
-    /// Optional UTF-8 Markdown documenting the Pack's Lua and native preludes,
-    /// at most 131072 bytes (128 KiB), with headings starting at `#`. Empty
-    /// unless set. Tool schemas are synthesized by the Harness from
-    /// [`Pack::tools`] and do not belong here.
+    /// Optional UTF-8 Markdown about capabilities and preludes, at most
+    /// 131072 bytes (128 KiB), with headings starting at `#`. Describe
+    /// capabilities independently of the model. At render time a Plugin
+    /// may shorten tool descriptions for a smaller context window or adapt
+    /// metadata to the model. Supply generic schemas separately through
+    /// [`Plugin::tools`](crate::Plugin::tools).
     pub help: &'static str,
 }
 
 impl PackInfo {
     /// Names the Pack `name`, with an empty description, no Lua prelude,
-    /// and no prelude help.
+    /// and empty help.
     #[must_use]
     pub const fn new(name: &'static str) -> PackInfo {
         PackInfo {
@@ -72,8 +74,8 @@ impl PackInfo {
         }
     }
 
-    /// Sets the UTF-8 Markdown documenting the Pack's Lua and native
-    /// preludes, with headings starting at `#`.
+    /// Sets the Pack's model-independent capability and prelude Markdown.
+    /// Supply generic schemas through [`Plugin::tools`](crate::Plugin::tools).
     #[must_use]
     pub const fn help(self, help: &'static str) -> PackInfo {
         PackInfo { help, ..self }
@@ -141,6 +143,12 @@ pub trait Pack: Send + Sync + 'static {
     /// the entry's two sets of tools that holds a tool of this Pack, with
     /// the same [`RenderContext`] each time. What it lists stays fixed for
     /// that section entry. The default lists `offered` as it came.
+    ///
+    /// Describe capabilities independently of the model in [`PackInfo::help`].
+    /// At render time a Plugin may shorten tool descriptions for a smaller
+    /// context window or adapt metadata to the model. Render-only names
+    /// are model-specific. A render requires an offered catalog tool,
+    /// which may set [`ToolInfo::model_only_call`].
     ///
     /// `offered` holds the catalog tools of this Pack the section offered
     /// in this set, as [`Pack::tools`] listed them. The answer decides
