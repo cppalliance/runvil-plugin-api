@@ -158,7 +158,7 @@ mod tool_info;
 pub use entry::entry;
 pub use file::{DirEntry, FileError, FileErrorKind, FileFuture, FileType, Stat};
 pub use lua::{LuaError, LuaKind, LuaPrelude, LuaValue, drop_userdata};
-pub use pack::{BoxFuture, Pack, PackInfo, RenderContext};
+pub use pack::{BoxFuture, Pack, PackInfo, Preparation, RenderContext};
 pub use runvil_plugin_sys as sys;
 pub use tool::{Caller, NextStep, ToolCall, ToolError, ToolErrorKind, ToolOutput, next_step};
 pub use tool_info::ToolInfo;
@@ -199,6 +199,24 @@ pub trait Plugin: Send + Sync + Sized + 'static {
     /// Returns a [`Refusal`] to decline the load; the Host reports its
     /// reason and never unloads the Plugin.
     fn load() -> Result<Self, Refusal>;
+
+    /// Load with the application's immutable JSON credential object. Copy only
+    /// the entries needed by this Plugin. Never log the input or quote it in errors.
+    /// # Errors
+    /// Decline invalid configuration before any Host attaches.
+    fn load_with(_credentials: &str) -> Result<Self, Refusal> {
+        Self::load()
+    }
+
+    /// Attach with this Plugin's public JSON settings for one Host.
+    /// # Errors
+    /// Decline settings that cannot be enforced.
+    fn attach_with(&self, settings: &str) -> Result<Option<Box<dyn PluginHost>>, Refusal> {
+        if settings != "{}" {
+            return Err(Refusal::new("this Plugin accepts no Host settings"));
+        }
+        self.attach_host()
+    }
 
     /// Attaches one Host, including when this Plugin offers zero Packs.
     /// The default `Ok(None)` uses [`Plugin::new_pack`] directly. Return

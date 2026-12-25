@@ -78,6 +78,8 @@ mod fixture;
 mod json;
 mod load;
 mod pack;
+#[cfg(test)]
+mod preparation;
 mod render;
 mod scope;
 mod session;
@@ -134,6 +136,21 @@ pub fn load<P: Plugin>() -> Result<Loaded, Failure> {
 /// Harness's order: a refusal, then a misuse, then a status other than
 /// `RV_OK`, then a missing description.
 pub unsafe fn load_entry(entry: PluginEntry) -> Result<Loaded, Failure> {
+    // SAFETY: the caller supplies a conforming entry.
+    unsafe { load_configured(entry, "{}") }
+}
+
+/// Load using the same credential document as a production Host.
+/// # Errors
+/// Returns the load refusal or protocol failure.
+pub fn load_with<P: Plugin>(credentials: &str) -> Result<Loaded, Failure> {
+    // SAFETY: the SDK supplies a conforming entry.
+    unsafe { load_configured(entry::<P>, credentials) }
+}
+
+/// # Safety
+/// The entry follows the contract and cannot unwind.
+unsafe fn load_configured(entry: PluginEntry, credentials: &str) -> Result<Loaded, Failure> {
     let mut call = new_call(RV_PLUGIN_LOAD, ptr::null_mut());
     let (status, mut session) = session::open(Verb::Load, |ctx| {
         let args = RvLoadArgs {
@@ -143,6 +160,7 @@ pub unsafe fn load_entry(entry: PluginEntry) -> Result<Loaded, Failure> {
             refuse: load::refuse,
             describe_plugin: load::describe_plugin,
             insert_pack: load::insert_pack,
+            credentials: rv_str(credentials),
         };
         call.args = (&raw const args).cast();
         // SAFETY: the caller guarantees `entry` follows the contract, and
@@ -237,22 +255,51 @@ impl<'a> Run<'a> {
             "the Plugin inserted no Pack named {pack}"
         );
         let mut call = self.new_call(RV_PACK_NEW);
-        let (status, mut session) = session::open(Verb::PackNew, |ctx| {
-            let args = RvPackNewArgs {
-                size: size_field::<RvPackNewArgs>(),
-                reserved: 0,
-                ctx,
-                pack: rv_str(pack),
-                refuse: pack::refuse,
-                add_tool: pack::add_tool,
-            };
-            call.args = (&raw const args).cast();
-            // SAFETY: `load_entry`'s caller guaranteed `entry` follows the
-            // contract, and `call` and `args` are live structs that
-            // nothing else uses.
-            unsafe { (self.loaded().entry)(&raw mut call) }
-        });
-        session.rejection(status)?;
+        let waker = Arc::new(WakerCell::default());
+        let mut session = loop {
+            waker.clear();
+            let (status, mut session) = session::open(Verb::PackNew, |ctx| {
+                let args = RvPackNewArgs {
+                    size: size_field::<RvPackNewArgs>(),
+                    reserved: 0,
+                    ctx,
+                    pack: rv_str(if call.verb == RV_PACK_NEW { pack } else { "" }),
+                    refuse: pack::refuse,
+                    add_tool: pack::add_tool,
+                    preparation: rv_str(if call.verb == RV_PACK_NEW {
+                        "\"required\""
+                    } else {
+                        ""
+                    }),
+                    waker: WakerCell::waker(&waker),
+                    set_metadata: pack::metadata,
+                };
+                call.args = (&raw const args).cast();
+                // SAFETY: `load_entry`'s caller guaranteed `entry` follows the
+                // contract, and `call` and `args` are live structs that
+                // nothing else uses.
+                unsafe { (self.loaded().entry)(&raw mut call) }
+            });
+            if status == RV_PENDING {
+                if call.verb == runvil_plugin_sys::RV_PACK_PREPARE {
+                    assert!(waker.wait(WAIT_LIMIT), "pending Pack did not wake");
+                } else {
+                    self.loaded().wakers.borrow_mut().push(Arc::clone(&waker));
+                }
+                call.verb = runvil_plugin_sys::RV_PACK_PREPARE;
+                continue;
+            }
+            if let Err(error) = session.rejection(status) {
+                if call.verb == runvil_plugin_sys::RV_PACK_PREPARE {
+                    call.verb = RV_PACK_DELETE;
+                    call.args = ptr::null();
+                    // SAFETY: creation transferred this Pack to the test driver.
+                    unsafe { (self.loaded().entry)(&raw mut call) };
+                }
+                return Err(error);
+            }
+            break session;
+        };
         Ok(PackRun {
             run: Rc::clone(self),
             pack_id: pack.split_once('/').map_or(pack, |(_, id)| id).to_owned(),

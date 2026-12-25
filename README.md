@@ -8,6 +8,12 @@ The contract between a runvil Host and its Plugins: a C header, the raw Rust mir
 | `runvil-plugin-sys` | Raw `#[repr(C)]` types and constants, the source the header is generated from | The Harness's loader, and Rust Plugins that want no SDK |
 | `runvil-plugin-sdk` | Safe `Plugin` and `Pack` traits, optional `PluginHost` and `PluginRun` traits, the C entry point, `export_plugin!`, and a fake Host for tests | Most Rust Plugins |
 
+## Configuration and catalog preparation
+
+A Host supplies one immutable JSON credential object through `Plugin::load_with`. Every trusted Plugin can read it before attachment. Parse only the entries you use and keep credentials out of errors and Debug output. Use `attach_with` for per-Host settings. The defaults preserve ordinary `load` and `attach_host` implementations.
+
+A static Pack implements `tools` and is ready immediately. A Pack with a dynamic catalog returns a future from `prepare`. Wait for initial discovery when required, take only complete listings for extras, and reconstruct a recorded catalog without I/O on restore. Publish public metadata only. The Host polls `RV_PACK_PREPARE` after a pending creation and calls `RV_PACK_DELETE` even if it cancels the wait.
+
 ## What a Plugin does
 
 A Plugin loads once, names itself and inserts its Packs. The application can query help immediately and share that load across Hosts. Each Host attaches once. Each execution that uses the Plugin starts a separate run shared by that Plugin's Packs, even when the same prompt runs twice at the same time.
@@ -18,12 +24,13 @@ A Plugin loads once, names itself and inserts its Packs. The application can que
 | `RV_PACK_HELP` | On the loaded Plugin, for Pack prose and generic schemas or one tool's notes |
 | `RV_HOST_ATTACH` | Once per Host, even for a Plugin with zero Packs |
 | `RV_RUN_BEGIN` | Once per execution at the first eligible Pack of this Plugin |
-| `RV_PACK_NEW` | Once per Pack in the execution, to create the instance and list its catalog tools |
+| `RV_PACK_NEW` | Once per Pack in the execution, to create it and list its tools immediately or return `RV_PENDING` |
+| `RV_PACK_PREPARE` | Immediately after pending creation, then after each wake until the instance publishes its catalog or refuses |
 | `RV_PACK_OPEN` | When a section VM opens the Pack's native prelude |
 | `RV_PACK_RENDER` | When a section entry's first model round is about to show its tools, once for each of the section's two sets of tools that holds a tool of the Pack |
 | `RV_TOOL_CALL` | Once for each step of a tool call, until a step ends the call |
 | `RV_TOOL_CANCEL` | When the Host abandons a call between two steps |
-| `RV_PACK_DELETE` | After all calls and renders on that Pack finish |
+| `RV_PACK_DELETE` | When abandoning preparation or after the last call and render finish |
 | `RV_RUN_END` | After the execution releases the Plugin's Packs |
 | `RV_HOST_DETACH` | After all runs on the attachment end |
 | `RV_PLUGIN_UNLOAD` | When the last holder of the Plugin drops it |
@@ -41,11 +48,11 @@ edition = "2024"
 crate-type = ["cdylib"]
 
 [dependencies]
-runvil-plugin-sdk = { git = "https://github.com/cppalliance/runvil-plugin-api", version = "0.12" }
+runvil-plugin-sdk = { git = "https://github.com/cppalliance/runvil-plugin-api", version = "0.13" }
 serde_json = "1"
 
 [dev-dependencies]
-runvil-plugin-sdk = { git = "https://github.com/cppalliance/runvil-plugin-api", version = "0.12", features = ["test-support"] }
+runvil-plugin-sdk = { git = "https://github.com/cppalliance/runvil-plugin-api", version = "0.13", features = ["test-support"] }
 ```
 
 `src/lib.rs`:
@@ -222,7 +229,7 @@ Include `runvil_plugin.h` and define `RvStatus runvil_plugin(RvCall *call)`. The
 
 ## Versions
 
-The contract's version is `RV_API_MAJOR`.`RV_API_MINOR`, and `runvil-plugin-sys` has the same version number. While the major version is 0, each version is its own contract, so a Plugin built for 0.12 loads only in a Host that speaks exactly 0.12. From 1.0, minor versions only add, and a Plugin built for 1.n loads in any Host that speaks 1.n or later.
+The contract's version is `RV_API_MAJOR`.`RV_API_MINOR`, and `runvil-plugin-sys` has the same version number. While the major version is 0, each version is its own contract, so a Plugin built for 0.13 loads only in a Host that speaks exactly 0.13. From 1.0, minor versions only add, and a Plugin built for 1.n loads in any Host that speaks 1.n or later.
 
 Cargo allows one package per `links` value in a build, and `runvil-plugin-sys` sets `links = "runvil_plugin"`, so a Host can never link two versions of the contract into one binary.
 

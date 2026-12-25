@@ -44,7 +44,7 @@ struct Call {
 /// waker: the Host keeps that valid until the Plugin unloads, so a wake
 /// that comes after the call ended reaches live memory and does nothing
 /// for that call.
-struct CallWaker(RvWaker);
+pub(super) struct CallWaker(pub(super) RvWaker);
 
 // SAFETY: the contract lets a Plugin call `wake` with the waker's `ctx`
 // on any thread, until `RV_PLUGIN_UNLOAD` returns, and nothing here reads

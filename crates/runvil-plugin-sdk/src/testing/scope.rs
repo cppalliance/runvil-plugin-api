@@ -34,6 +34,13 @@ impl Loaded {
     /// # Errors
     /// Returns the Plugin's refusal, misuse or unexpected status.
     pub fn attach_host(&self) -> Result<Rc<Attachment<'_>>, Failure> {
+        self.attach_with("{}")
+    }
+
+    /// Attach with the Plugin's public JSON settings.
+    /// # Errors
+    /// Returns the attachment refusal or protocol failure.
+    pub fn attach_with(&self, settings: &str) -> Result<Rc<Attachment<'_>>, Failure> {
         let mut call = new_call(RV_HOST_ATTACH, self.plugin);
         let (status, mut session) = session::open(Verb::Attach, |ctx| {
             let args = RvAttachArgs {
@@ -41,6 +48,7 @@ impl Loaded {
                 reserved: 0,
                 ctx,
                 refuse: refuse_attach,
+                settings: crate::entry::rv_str(settings),
             };
             call.args = (&raw const args).cast();
             // SAFETY: `load_entry` requires a conforming entry. The

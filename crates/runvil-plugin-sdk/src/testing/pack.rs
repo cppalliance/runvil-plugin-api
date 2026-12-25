@@ -154,6 +154,18 @@ fn validate_tool(
     Ok(())
 }
 
+const CATALOG_METADATA: Field = field!("the catalog metadata", 8_388_608, 8_388_608);
+pub(super) unsafe extern "C" fn metadata(ctx: *mut c_void, help: RvStr) -> RvStatus {
+    answer(ctx, &PACK_NEW, |session| {
+        if session.help.is_some() {
+            return Err("metadata was called twice");
+        }
+        // SAFETY: the contract makes `help` valid for its length during this call.
+        session.help = Some(unsafe { CATALOG_METADATA.read(help) }?);
+        Ok(RV_OK)
+    })
+}
+
 #[cfg(test)]
 mod tests {
     //! The Pack functions' rules, through a raw entry point that breaks

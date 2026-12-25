@@ -42,8 +42,15 @@
 //!   `insert_pack`.
 //! - [`RV_PLUGIN_UNLOAD`] (2), with no arguments: frees `call->plugin`.
 //! - [`RV_PACK_NEW`] (3), with an [`RvPackNewArgs`]: makes one run's
-//!   instance of a Pack and sets `call->pack_run`, and lists that
-//!   instance's tools with `add_tool`.
+//!   instance and sets `call->pack_run`. A static Pack lists its tools
+//!   and returns [`RV_OK`]. A dynamic Pack returns [`RV_PENDING`] with a
+//!   non-NULL instance and no tools or metadata.
+//! - [`RV_PACK_PREPARE`] (14) uses the same arguments with empty Pack
+//!   and preparation strings. The Host sends the first poll immediately,
+//!   later polls after a wake, one at a time. The Plugin may wake during
+//!   the poll. Only the final successful poll publishes tools and metadata.
+//!   The Host may abandon preparation with [`RV_PACK_DELETE`] between
+//!   polls. The Plugin then cancels outstanding work and frees the instance.
 //! - [`RV_PACK_DELETE`] (4), with no arguments: frees `call->pack_run`.
 //! - [`RV_TOOL_CALL`] (5), with an [`RvToolCallArgs`]: runs one step of a
 //!   tool call on `call->pack_run`.
@@ -104,7 +111,7 @@
 //!   [`RV_PACK_OPEN`] in the same environment. Every field set on `env`
 //!   becomes a global in the section VM once both finish.
 //! - An instance's catalog tools are the ones it adds during
-//!   [`RV_PACK_NEW`], and they stay fixed for the run. A render may list
+//!   [`RV_PACK_NEW`] or [`RV_PACK_PREPARE`], and they stay fixed for the run. A render may list
 //!   other tools for a model, as the section on renders says. The Host
 //!   forms each tool's id from the Pack's id, which is the second segment
 //!   of the Pack's name, and the tool's name: the tool `fetch` of the Pack
@@ -349,9 +356,9 @@
 //!   status other than [`RV_OK`], free the new state before returning;
 //!   the Host sends the matching teardown only on success.
 //! - An [`RV_PACK_NEW`] the Host rejects gets no [`RV_PACK_DELETE`]: a
-//!   refusal, a misuse, or a status other than [`RV_OK`]. The Plugin frees
+//!   refusal, a misuse, or any status except [`RV_OK`] or [`RV_PENDING`]. The Plugin frees
 //!   whatever it made before it returns on every such path. One that
-//!   succeeds gets exactly one [`RV_PACK_DELETE`].
+//!   succeeds gets exactly one [`RV_PACK_DELETE`], even after a failed poll.
 //! - An [`RV_PACK_RENDER`] leaves the instance as it was, whether it
 //!   succeeds, is refused, or is rejected, so it gets no later verb. The
 //!   Plugin frees whatever it made during the call before it returns.
@@ -384,7 +391,8 @@
 //!   the Plugin expects.
 //! - [`RV_PENDING`] (7) means a tool call is parked: the Host sends its
 //!   next step after the Plugin wakes the call, or when the answer to the
-//!   step's file request is ready. Only [`RV_TOOL_CALL`] returns it.
+//!   step's file request is ready. [`RV_PACK_NEW`] and [`RV_PACK_PREPARE`]
+//!   also use this status for unfinished catalog preparation.
 //! - [`RV_ERR_FILE`] (8) means a file operation failed. No function
 //!   returns it: it is the `status` of an [`RvFileAnswer`], whose `error`
 //!   says what went wrong.
@@ -494,16 +502,21 @@ pub const RV_HOST_DETACH: RvVerb = 11;
 pub const RV_RUN_BEGIN: RvVerb = 12;
 /// End one execution after deleting its Packs.
 pub const RV_RUN_END: RvVerb = 13;
+/// Poll an instance returned pending by RV_PACK_NEW, exclusively, on any thread.
+/// A pending poll publishes nothing and requests another poll through its waker.
+/// After success the catalog is immutable. On failure or cancellation the Host
+/// calls RV_PACK_DELETE once, which drops any unfinished work. Never poll again
+/// after completion or deletion. Static Packs never receive this verb.
+pub const RV_PACK_PREPARE: RvVerb = 14;
 
 /// How a tool call ended, in an [`RvToolResult`]. A fixed-width integer,
 /// as [`RvVerb`] is.
 pub type RvResultKind = u32;
 /// The call succeeded, and its text may hold data an attacker can
 /// influence, such as the contents of a file or a web page. Untrusted
-/// (guard-nonce) marking is optional: it is available for Hosts and Packs
-/// that opt in, and is currently unused by the shipped Packs, which return
-/// [`RV_RESULT_TRUSTED`]. When used, the Host marks the text before a model
-/// reads it. Zero, so a result that names no kind is treated with care.
+/// marking lets the Host wrap the text before a model reads it. The MCP
+/// client uses this for remote results. Zero means a result that names no
+/// kind is treated with care.
 pub const RV_RESULT_UNTRUSTED: RvResultKind = 0;
 /// The call succeeded, and the Plugin vouches for every byte of its text.
 pub const RV_RESULT_TRUSTED: RvResultKind = 1;
@@ -593,7 +606,7 @@ pub const RV_OPAQUE: RvKind = 10;
 /// The contract's major version, which [`RvHost`] reports.
 pub const RV_API_MAJOR: u32 = 0;
 /// The contract's minor version, which [`RvHost`] reports.
-pub const RV_API_MINOR: u32 = 12;
+pub const RV_API_MINOR: u32 = 13;
 
 /// The most bytes in a name segment, a version, or a wire name.
 pub const RV_MAX_NAME: usize = 64;
@@ -823,6 +836,8 @@ pub struct RvLoadArgs {
     /// Inserts one Pack, once for each Pack the Plugin offers. No two
     /// Packs of one Plugin share a name.
     pub insert_pack: unsafe extern "C" fn(ctx: *mut c_void, info: *const RvPackInfo) -> RvStatus,
+    /// Application credential object as UTF-8 JSON, lent only for this load. Never log it.
+    pub credentials: RvStr,
 }
 
 /// The arguments of [`RV_HOST_ATTACH`].
@@ -838,6 +853,8 @@ pub struct RvAttachArgs {
     /// Declines this attachment at most once, with up to [`RV_MAX_LINE`]
     /// bytes of UTF-8. Returns [`RV_ERR_REFUSED`].
     pub refuse: unsafe extern "C" fn(ctx: *mut c_void, reason: RvStr) -> RvStatus,
+    /// Public settings for this Plugin as UTF-8 JSON, lent only for this attachment call.
+    pub settings: RvStr,
 }
 
 /// The arguments of [`RV_RUN_BEGIN`].
@@ -855,7 +872,7 @@ pub struct RvRunBeginArgs {
     pub refuse: unsafe extern "C" fn(ctx: *mut c_void, reason: RvStr) -> RvStatus,
 }
 
-/// The arguments of [`RV_PACK_NEW`]: the Pack to make an instance of, and
+/// The arguments of [`RV_PACK_NEW`] and [`RV_PACK_PREPARE`] give the Pack and
 /// the functions the Plugin may call while it makes one, each taking `ctx`
 /// first.
 #[repr(C)]
@@ -877,6 +894,14 @@ pub struct RvPackNewArgs {
     /// Adds one tool to the instance, once for each tool it offers. No two
     /// tools of one instance share a name.
     pub add_tool: unsafe extern "C" fn(ctx: *mut c_void, info: *const RvToolInfo) -> RvStatus,
+    /// Borrowed JSON of at most 16 MiB on creation. Pass `"required"`,
+    /// `"extra"` or `{"restore":{"tools":[],"metadata":...}}`, with Pack-local
+    /// names and no `pack` field. Pass an empty string on later polls.
+    pub preparation: RvStr,
+    /// For preparation polls. Valid until unload on any thread, as for tool steps.
+    pub waker: RvWaker,
+    /// Optional single JSON value up to 8 MiB, public and journal-safe. Host copies on this thread before return.
+    pub set_metadata: unsafe extern "C" fn(ctx: *mut c_void, json: RvStr) -> RvStatus,
 }
 
 /// The arguments of [`RV_PACK_RENDER`]: the section entry, the model, the
@@ -1471,12 +1496,12 @@ pub struct RvCall {
     /// it, and that pointer on every later call.
     pub plugin: *mut c_void,
     /// One run's instance of a Pack: NULL going into [`RV_PACK_NEW`],
-    /// which sets it, that pointer on [`RV_PACK_DELETE`],
+    /// which sets it, that pointer on [`RV_PACK_PREPARE`], [`RV_PACK_DELETE`],
     /// [`RV_PACK_RENDER`], [`RV_PACK_OPEN`], [`RV_TOOL_CALL`], and
     /// [`RV_TOOL_CANCEL`], and NULL otherwise.
     pub pack_run: *mut c_void,
     /// The verb's own arguments: an [`RvLoadArgs`] for [`RV_PLUGIN_LOAD`],
-    /// an [`RvPackNewArgs`] for [`RV_PACK_NEW`], an [`RvPackRenderArgs`]
+    /// an [`RvPackNewArgs`] for [`RV_PACK_NEW`] and [`RV_PACK_PREPARE`], an [`RvPackRenderArgs`]
     /// for [`RV_PACK_RENDER`], an [`RvPackOpenArgs`] for [`RV_PACK_OPEN`],
     /// an [`RvPackHelpArgs`] for [`RV_PACK_HELP`], an [`RvToolCallArgs`]
     /// for [`RV_TOOL_CALL`], an [`RvAttachArgs`] for [`RV_HOST_ATTACH`],
@@ -1632,7 +1657,8 @@ mod tests {
     #[test]
     #[cfg(target_pointer_width = "64")]
     fn the_load_arguments_keep_their_layout() {
-        assert_eq!(size_of::<RvLoadArgs>(), 40);
+        assert_eq!(size_of::<RvLoadArgs>(), 56);
+        assert_eq!(offset_of!(RvLoadArgs, credentials), 40);
         assert_eq!(offset_of!(RvLoadArgs, size), 0);
         assert_eq!(offset_of!(RvLoadArgs, reserved), 4);
         assert_eq!(offset_of!(RvLoadArgs, ctx), 8);
@@ -1644,7 +1670,8 @@ mod tests {
     #[test]
     #[cfg(target_pointer_width = "64")]
     fn the_scope_arguments_keep_their_layout() {
-        assert_eq!(size_of::<RvAttachArgs>(), 24);
+        assert_eq!(size_of::<RvAttachArgs>(), 40);
+        assert_eq!(offset_of!(RvAttachArgs, settings), 24);
         assert_eq!(offset_of!(RvAttachArgs, size), 0);
         assert_eq!(offset_of!(RvAttachArgs, reserved), 4);
         assert_eq!(offset_of!(RvAttachArgs, ctx), 8);
@@ -1659,7 +1686,10 @@ mod tests {
     #[test]
     #[cfg(target_pointer_width = "64")]
     fn the_pack_new_arguments_keep_their_layout() {
-        assert_eq!(size_of::<RvPackNewArgs>(), 48);
+        assert_eq!(size_of::<RvPackNewArgs>(), 88);
+        assert_eq!(offset_of!(RvPackNewArgs, preparation), 48);
+        assert_eq!(offset_of!(RvPackNewArgs, waker), 64);
+        assert_eq!(offset_of!(RvPackNewArgs, set_metadata), 80);
         assert_eq!(offset_of!(RvPackNewArgs, size), 0);
         assert_eq!(offset_of!(RvPackNewArgs, reserved), 4);
         assert_eq!(offset_of!(RvPackNewArgs, ctx), 8);

@@ -42,7 +42,11 @@ pub(super) unsafe fn attach<P: Plugin>(call: &mut RvCall) -> RvStatus {
     let Some(plugin) = (unsafe { call.plugin.cast::<P>().as_ref() }) else {
         return RV_ERR_MISUSE;
     };
-    match construct("attaching a Host", || plugin.attach_host()) {
+    // SAFETY: the Host lends its settings for this call.
+    let Some(settings) = (unsafe { super::read_str(args.settings) }) else {
+        return RV_ERR_MISUSE;
+    };
+    match construct("attaching a Host", || plugin.attach_with(settings)) {
         Ok(Some(host)) => call.plugin_host = Box::into_raw(Box::new(Host(host))).cast(),
         Ok(None) => {}
         // SAFETY: these are the open attachment's callback and context.

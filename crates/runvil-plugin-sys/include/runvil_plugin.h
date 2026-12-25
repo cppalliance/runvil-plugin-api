@@ -47,8 +47,15 @@
  *   `insert_pack`.
  * - `RV_PLUGIN_UNLOAD` (2), with no arguments: frees `call->plugin`.
  * - `RV_PACK_NEW` (3), with an `RvPackNewArgs`: makes one run's
- *   instance of a Pack and sets `call->pack_run`, and lists that
- *   instance's tools with `add_tool`.
+ *   instance and sets `call->pack_run`. A static Pack lists its tools
+ *   and returns `RV_OK`. A dynamic Pack returns `RV_PENDING` with a
+ *   non-NULL instance and no tools or metadata.
+ * - `RV_PACK_PREPARE` (14) uses the same arguments with empty Pack
+ *   and preparation strings. The Host sends the first poll immediately,
+ *   later polls after a wake, one at a time. The Plugin may wake during
+ *   the poll. Only the final successful poll publishes tools and metadata.
+ *   The Host may abandon preparation with `RV_PACK_DELETE` between
+ *   polls. The Plugin then cancels outstanding work and frees the instance.
  * - `RV_PACK_DELETE` (4), with no arguments: frees `call->pack_run`.
  * - `RV_TOOL_CALL` (5), with an `RvToolCallArgs`: runs one step of a
  *   tool call on `call->pack_run`.
@@ -109,7 +116,7 @@
  *   `RV_PACK_OPEN` in the same environment. Every field set on `env`
  *   becomes a global in the section VM once both finish.
  * - An instance's catalog tools are the ones it adds during
- *   `RV_PACK_NEW`, and they stay fixed for the run. A render may list
+ *   `RV_PACK_NEW` or `RV_PACK_PREPARE`, and they stay fixed for the run. A render may list
  *   other tools for a model, as the section on renders says. The Host
  *   forms each tool's id from the Pack's id, which is the second segment
  *   of the Pack's name, and the tool's name: the tool `fetch` of the Pack
@@ -354,9 +361,9 @@
  *   status other than `RV_OK`, free the new state before returning;
  *   the Host sends the matching teardown only on success.
  * - An `RV_PACK_NEW` the Host rejects gets no `RV_PACK_DELETE`: a
- *   refusal, a misuse, or a status other than `RV_OK`. The Plugin frees
+ *   refusal, a misuse, or any status except `RV_OK` or `RV_PENDING`. The Plugin frees
  *   whatever it made before it returns on every such path. One that
- *   succeeds gets exactly one `RV_PACK_DELETE`.
+ *   succeeds gets exactly one `RV_PACK_DELETE`, even after a failed poll.
  * - An `RV_PACK_RENDER` leaves the instance as it was, whether it
  *   succeeds, is refused, or is rejected, so it gets no later verb. The
  *   Plugin frees whatever it made during the call before it returns.
@@ -389,7 +396,8 @@
  *   the Plugin expects.
  * - `RV_PENDING` (7) means a tool call is parked: the Host sends its
  *   next step after the Plugin wakes the call, or when the answer to the
- *   step's file request is ready. Only `RV_TOOL_CALL` returns it.
+ *   step's file request is ready. `RV_PACK_NEW` and `RV_PACK_PREPARE`
+ *   also use this status for unfinished catalog preparation.
  * - `RV_ERR_FILE` (8) means a file operation failed. No function
  *   returns it: it is the `status` of an `RvFileAnswer`, whose `error`
  *   says what went wrong.
@@ -458,7 +466,7 @@ typedef struct RvCall RvCall;
 /**
  * The contract's minor version, which `RvHost` reports.
  */
-#define RV_API_MINOR 12
+#define RV_API_MINOR 13
 
 /**
  * The most bytes in a name segment, a version, or a wire name.
@@ -852,6 +860,10 @@ struct RvLoadArgs {
    * Packs of one Plugin share a name.
    */
   RvStatus (*insert_pack)(void *ctx, const struct RvPackInfo *info);
+  /**
+   * Application credential object as UTF-8 JSON, lent only for this load. Never log it.
+   */
+  struct RvStr credentials;
 };
 
 /**
@@ -875,6 +887,10 @@ struct RvAttachArgs {
    * bytes of UTF-8. Returns `RV_ERR_REFUSED`.
    */
   RvStatus (*refuse)(void *ctx, struct RvStr reason);
+  /**
+   * Public settings for this Plugin as UTF-8 JSON, lent only for this attachment call.
+   */
+  struct RvStr settings;
 };
 
 /**
@@ -901,7 +917,28 @@ struct RvRunBeginArgs {
 };
 
 /**
- * The arguments of `RV_PACK_NEW`: the Pack to make an instance of, and
+ * Wakes one tool call. The Plugin may call `wake` from any thread, any
+ * number of times, from the call's first step until
+ * `RV_PLUGIN_UNLOAD` returns. The Host keeps what `ctx` points at
+ * valid until then. A wake after its call has ended does nothing for
+ * that call.
+ */
+struct RvWaker {
+  /**
+   * The Host's context for the waker, passed back to `wake`. The
+   * Plugin never reads through it.
+   */
+  void *ctx;
+  /**
+   * Asks the Host to send the call's next step. It only notes the
+   * wake and returns: it calls nothing of the Plugin's and does not
+   * block, so a Plugin may call it while it holds a lock.
+   */
+  void (*wake)(void *ctx);
+};
+
+/**
+ * The arguments of `RV_PACK_NEW` and `RV_PACK_PREPARE` give the Pack and
  * the functions the Plugin may call while it makes one, each taking `ctx`
  * first.
  */
@@ -934,6 +971,20 @@ struct RvPackNewArgs {
    * tools of one instance share a name.
    */
   RvStatus (*add_tool)(void *ctx, const struct RvToolInfo *info);
+  /**
+   * Borrowed JSON of at most 16 MiB on creation. Pass `"required"`,
+   * `"extra"` or `{"restore":{"tools":[],"metadata":...}}`, with Pack-local
+   * names and no `pack` field. Pass an empty string on later polls.
+   */
+  struct RvStr preparation;
+  /**
+   * For preparation polls. Valid until unload on any thread, as for tool steps.
+   */
+  struct RvWaker waker;
+  /**
+   * Optional single JSON value up to 8 MiB, public and journal-safe. Host copies on this thread before return.
+   */
+  RvStatus (*set_metadata)(void *ctx, struct RvStr json);
 };
 
 /**
@@ -986,27 +1037,6 @@ struct RvPackRenderArgs {
    * model sees them. No two tools of one render share a name.
    */
   RvStatus (*add_tool)(void *ctx, const struct RvToolInfo *info);
-};
-
-/**
- * Wakes one tool call. The Plugin may call `wake` from any thread, any
- * number of times, from the call's first step until
- * `RV_PLUGIN_UNLOAD` returns. The Host keeps what `ctx` points at
- * valid until then. A wake after its call has ended does nothing for
- * that call.
- */
-struct RvWaker {
-  /**
-   * The Host's context for the waker, passed back to `wake`. The
-   * Plugin never reads through it.
-   */
-  void *ctx;
-  /**
-   * Asks the Host to send the call's next step. It only notes the
-   * wake and returns: it calls nothing of the Plugin's and does not
-   * block, so a Plugin may call it while it holds a lock.
-   */
-  void (*wake)(void *ctx);
 };
 
 /**
@@ -1668,14 +1698,14 @@ struct RvCall {
   void *plugin;
   /**
    * One run's instance of a Pack: NULL going into `RV_PACK_NEW`,
-   * which sets it, that pointer on `RV_PACK_DELETE`,
+   * which sets it, that pointer on `RV_PACK_PREPARE`, `RV_PACK_DELETE`,
    * `RV_PACK_RENDER`, `RV_PACK_OPEN`, `RV_TOOL_CALL`, and
    * `RV_TOOL_CANCEL`, and NULL otherwise.
    */
   void *pack_run;
   /**
    * The verb's own arguments: an `RvLoadArgs` for `RV_PLUGIN_LOAD`,
-   * an `RvPackNewArgs` for `RV_PACK_NEW`, an `RvPackRenderArgs`
+   * an `RvPackNewArgs` for `RV_PACK_NEW` and `RV_PACK_PREPARE`, an `RvPackRenderArgs`
    * for `RV_PACK_RENDER`, an `RvPackOpenArgs` for `RV_PACK_OPEN`,
    * an `RvPackHelpArgs` for `RV_PACK_HELP`, an `RvToolCallArgs`
    * for `RV_TOOL_CALL`, an `RvAttachArgs` for `RV_HOST_ATTACH`,
@@ -1829,12 +1859,20 @@ struct RvCall {
 #define RV_RUN_END 13
 
 /**
+ * Poll an instance returned pending by RV_PACK_NEW, exclusively, on any thread.
+ * A pending poll publishes nothing and requests another poll through its waker.
+ * After success the catalog is immutable. On failure or cancellation the Host
+ * calls RV_PACK_DELETE once, which drops any unfinished work. Never poll again
+ * after completion or deletion. Static Packs never receive this verb.
+ */
+#define RV_PACK_PREPARE 14
+
+/**
  * The call succeeded, and its text may hold data an attacker can
  * influence, such as the contents of a file or a web page. Untrusted
- * (guard-nonce) marking is optional: it is available for Hosts and Packs
- * that opt in, and is currently unused by the shipped Packs, which return
- * `RV_RESULT_TRUSTED`. When used, the Host marks the text before a model
- * reads it. Zero, so a result that names no kind is treated with care.
+ * marking lets the Host wrap the text before a model reads it. The MCP
+ * client uses this for remote results. Zero means a result that names no
+ * kind is treated with care.
  */
 #define RV_RESULT_UNTRUSTED 0
 

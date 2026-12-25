@@ -12,6 +12,25 @@ use crate::{Refusal, ToolInfo};
 /// implementation wraps its body in `Box::pin(async move { ... })`.
 pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
+/// How to prepare a dynamic execution catalog.
+#[derive(Debug, serde::Deserialize, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Preparation {
+    /// At least one prompt declares this Pack. Await discovery.
+    Required,
+    /// Undeclared Pack. Use only tools already available.
+    Extra,
+    /// Reconstruct the recorded catalog without I/O.
+    Restore {
+        /// Pack-local, unstamped definitions.
+        tools: Vec<ToolInfo>,
+        /// Public information supplied by the original preparation.
+        metadata: serde_json::Value,
+    },
+}
+
+pub(crate) type Pending = BoxFuture<'static, Result<serde_json::Value, Refusal>>;
+
 /// A Pack described as data, which a Plugin lists in
 /// [`Plugin::PACKS`](crate::Plugin::PACKS).
 ///
@@ -93,9 +112,19 @@ impl PackInfo {
 /// time on different threads, so an implementation is `Send + Sync`.
 pub trait Pack: Send + Sync + 'static {
     /// The tools this instance offers its run. The Host reads the list
-    /// once, right after the instance is made, and it stays fixed for the
-    /// run.
+    /// once, after [`Self::prepare`] completes or immediately for a static
+    /// Pack. The list stays fixed for the run.
     fn tools(&self) -> Vec<ToolInfo>;
+
+    /// Return a future when tools depend on discovery. Publish the catalog
+    /// before resolving with public, journal-safe metadata (null if unused).
+    /// Dropping the future cancels only this wait. Static Packs return None.
+    fn prepare(
+        &self,
+        _mode: Preparation,
+    ) -> Option<BoxFuture<'static, Result<serde_json::Value, Refusal>>> {
+        None
+    }
 
     /// Performs one call of the tool `call` names.
     ///
@@ -250,4 +279,5 @@ impl<'a> RenderContext<'a> {
 /// pointer to this is what crosses the C boundary.
 pub(crate) struct PackRun {
     pub(crate) pack: Box<dyn Pack>,
+    pub(crate) pending: Option<Pending>,
 }

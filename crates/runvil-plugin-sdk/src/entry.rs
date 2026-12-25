@@ -105,6 +105,7 @@ pub unsafe extern "C" fn entry<P: Plugin>(call: *mut RvCall) -> RvStatus {
             RV_RUN_BEGIN => scope::begin(&mut *call),
             RV_RUN_END => scope::end(&*call),
             RV_PACK_NEW => pack::new::<P>(call),
+            runvil_plugin_sys::RV_PACK_PREPARE => pack::prepare(call),
             RV_PACK_DELETE => pack::delete(call),
             RV_PACK_RENDER => pack::render(call),
             RV_PACK_OPEN => pack::open(call),

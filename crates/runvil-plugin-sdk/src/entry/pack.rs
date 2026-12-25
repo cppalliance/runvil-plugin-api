@@ -48,15 +48,30 @@ pub(super) unsafe fn new<P: Plugin>(call: *mut RvCall) -> RvStatus {
     let plugin = unsafe { &*plugin };
     // SAFETY: a stateful attachment always supplies its live run holder.
     let run = unsafe { request.plugin_run.cast::<super::scope::Run>().as_ref() };
+    // SAFETY: the Host lends the input through creation.
+    let Some(request_kind) = (unsafe { read_str(args.preparation) }) else {
+        return RV_ERR_MISUSE;
+    };
+    if args.reserved != 0 || request_kind.len() > 16 * 1024 * 1024 {
+        return RV_ERR_MISUSE;
+    }
+    let Ok(request_kind) = serde_json::from_str(request_kind) else {
+        return RV_ERR_MISUSE;
+    };
     let made = panic::catch_unwind(AssertUnwindSafe(|| {
         let pack = match run {
             Some(run) => run.0.new_pack(name)?,
             None => plugin.new_pack(name)?,
         };
-        let tools = pack.tools();
-        Ok((pack, tools))
+        let pending = pack.prepare(request_kind);
+        let tools = if pending.is_none() {
+            pack.tools()
+        } else {
+            Vec::new()
+        };
+        Ok((pack, tools, pending))
     }));
-    let (pack, tools) = match made {
+    let (pack, tools, pending) = match made {
         Ok(Ok(made)) => made,
         // SAFETY: `args` belongs to the open call.
         Ok(Err(refusal)) => return unsafe { refuse(args.refuse, args.ctx, &refusal) },
@@ -76,11 +91,73 @@ pub(super) unsafe fn new<P: Plugin>(call: *mut RvCall) -> RvStatus {
         contain(move || drop(pack));
         return status;
     }
-    let pack_run = Box::new(PackRun { pack });
+    let waiting = pending.is_some();
+    let pack_run = Box::new(PackRun { pack, pending });
     // SAFETY: the caller makes `call` point to a whole `RvCall`, which
     // nothing else reads or writes while this call runs.
     unsafe { (&raw mut (*call).pack_run).write(Box::into_raw(pack_run).cast()) };
-    RV_OK
+    if waiting {
+        runvil_plugin_sys::RV_PENDING
+    } else {
+        RV_OK
+    }
+}
+
+/// # Safety
+/// The Host exclusively lends the instance until this poll returns, with a
+/// valid waker through unload and callbacks through this call only.
+pub(super) unsafe fn prepare(call: *mut RvCall) -> RvStatus {
+    use std::task::{Context, Poll, Waker};
+    // SAFETY: the Host keeps the preparation arguments live for this call.
+    let args = match unsafe { args::<RvPackNewArgs>(call) } {
+        Ok(args) => args,
+        Err(status) => return status,
+    };
+    if args.reserved != 0 || args.preparation.len != 0 || args.pack.len != 0 {
+        return RV_ERR_MISUSE;
+    }
+    // SAFETY: the instance is live and cannot be called or deleted concurrently.
+    let Some(instance) = (unsafe { (*call).pack_run.cast::<PackRun>().as_mut() }) else {
+        return RV_ERR_MISUSE;
+    };
+    let Some(future) = instance.pending.as_mut() else {
+        return RV_ERR_MISUSE;
+    };
+    let waker = Waker::from(std::sync::Arc::new(super::tool::CallWaker(args.waker)));
+    let poll = panic::catch_unwind(AssertUnwindSafe(|| {
+        let metadata = match future.as_mut().poll(&mut Context::from_waker(&waker)) {
+            Poll::Pending => return Ok(None),
+            Poll::Ready(value) => value?,
+        };
+        Ok(Some((instance.pack.tools(), metadata)))
+    }));
+    let result = match poll {
+        Ok(Ok(None)) => return runvil_plugin_sys::RV_PENDING,
+        Ok(other) => other,
+        Err(payload) => {
+            contain(move || drop(payload));
+            Err(Refusal::new("the Pack panicked during preparation"))
+        }
+    };
+    let done = instance.pending.take();
+    contain(move || drop(done));
+    match result {
+        // SAFETY: callbacks borrow the preparation context on this thread.
+        Err(reason) => unsafe { refuse(args.refuse, args.ctx, &reason) },
+        Ok(Some((tools, metadata))) => {
+            if !metadata.is_null() {
+                let text = metadata.to_string();
+                // SAFETY: the JSON and callback context outlive this call.
+                let status = unsafe { (args.set_metadata)(args.ctx, rv_str(&text)) };
+                if status != RV_OK {
+                    return status;
+                }
+            }
+            // SAFETY: tools and context remain live during publication.
+            unsafe { add_tools(args.add_tool, args.ctx, &tools) }
+        }
+        Ok(None) => RV_ERR_MISUSE,
+    }
 }
 
 /// The function a call's arguments carry for adding one tool.
@@ -692,6 +769,7 @@ mod tests {
         };
         edit(&mut args, &mut values);
         let pack_run = Box::into_raw(Box::new(PackRun {
+            pending: None,
             pack: Box::new(pack),
         }));
         let mut call = RvCall {
@@ -867,6 +945,7 @@ mod tests {
         // SAFETY: the entry point checks the instance pointer first.
         assert_eq!(unsafe { entry::<Maker>(&raw mut call) }, RV_ERR_MISUSE);
         let pack_run = Box::into_raw(Box::new(PackRun {
+            pending: None,
             pack: Box::new(Renders::Default),
         }));
         call.pack_run = pack_run.cast();
@@ -1224,6 +1303,7 @@ mod tests {
                 refuse: record_refusal,
             };
             let pack_run = Box::into_raw(Box::new(PackRun {
+                pending: None,
                 pack: Box::new(pack),
             }));
             let mut call = RvCall {

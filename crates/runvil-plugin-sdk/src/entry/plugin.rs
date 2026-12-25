@@ -49,14 +49,28 @@ pub(super) unsafe fn load<P: Plugin>(call: *mut RvCall) -> RvStatus {
         Ok(args) => args,
         Err(status) => return status,
     };
-    let instance = match panic::catch_unwind(P::load) {
+    // SAFETY: the Host owns the bytes until this load returns.
+    let Some(credentials) = (unsafe { super::read_str(args.credentials) }) else {
+        return RV_ERR_MISUSE;
+    };
+    let instance = match panic::catch_unwind(|| P::load_with(credentials)) {
         Ok(Ok(instance)) => Box::new(instance),
         // SAFETY: `args` belongs to the open load call.
-        Ok(Err(refusal)) => return unsafe { refuse(args.refuse, args.ctx, &refusal) },
+        Ok(Err(mut refusal)) => {
+            if credentials != "{}" {
+                refusal = Refusal::new("the Plugin declined its startup configuration");
+            }
+            // SAFETY: the refusal is borrowed on the load thread only.
+            return unsafe { refuse(args.refuse, args.ctx, &refusal) };
+        }
         Err(payload) => {
             let refusal = Refusal::new(format!(
                 "the Plugin panicked while loading: {}",
-                panic_message(&*payload)
+                if credentials == "{}" {
+                    panic_message(&*payload).to_string()
+                } else {
+                    "configuration rejected".to_owned()
+                }
             ));
             // SAFETY: as above.
             return unsafe { refuse(args.refuse, args.ctx, &refusal) };
@@ -338,6 +352,7 @@ mod tests {
             refuse: refuse_as_misuse,
             describe_plugin: describe_as_misuse,
             insert_pack: insert_as_misuse,
+            credentials: crate::entry::rv_str("{}"),
         }
     }
 
