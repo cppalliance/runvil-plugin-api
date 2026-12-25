@@ -81,6 +81,7 @@ mod pack;
 #[cfg(test)]
 mod preparation;
 mod render;
+mod replay;
 mod scope;
 mod session;
 mod tree;
@@ -882,8 +883,7 @@ pub enum Failure {
     Undescribed,
     /// `RV_TOOL_CALL` returned `RV_OK` without finishing the call.
     Unfinished,
-    /// `RV_PACK_RENDER` returned `RV_OK`, and the Harness rejects what the
-    /// render listed, for the reason given, which names the tool.
+    /// The Host rejected a rendered tool or a replay record.
     Rejected(String),
 }
 

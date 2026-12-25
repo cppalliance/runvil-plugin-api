@@ -29,6 +29,14 @@ extern "C" std::size_t rv_cpp_offset_of_pack_render_add_tool(void) {
     return offsetof(RvPackRenderArgs, add_tool);
 }
 
+extern "C" std::size_t rv_cpp_size_of_observe_replay_args(void) {
+    return sizeof(RvPackObserveReplayArgs);
+}
+
+extern "C" std::size_t rv_cpp_offset_of_observe_replay_result(void) {
+    return offsetof(RvPackObserveReplayArgs, result);
+}
+
 extern "C" std::size_t rv_cpp_size_of_tool_call_args(void) {
     return sizeof(RvToolCallArgs);
 }

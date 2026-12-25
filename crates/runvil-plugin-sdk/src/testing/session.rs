@@ -34,6 +34,8 @@ pub(super) enum Verb {
     PackNew,
     /// `RV_PACK_RENDER`.
     PackRender,
+    /// `RV_PACK_OBSERVE_REPLAY`.
+    ObserveReplay,
     /// `RV_PACK_HELP`.
     PackHelp,
     /// `RV_TOOL_CALL`.
@@ -174,6 +176,13 @@ pub(super) const PACK_RENDER: Family = Family {
     verb: Verb::PackRender,
     wrong_ctx: "a render function was handed a ctx other than the open RV_PACK_RENDER call's",
     wrong_call: "a render function was called outside RV_PACK_RENDER",
+};
+
+/// The function in an `RvPackObserveReplayArgs`.
+pub(super) const OBSERVE_REPLAY: Family = Family {
+    verb: Verb::ObserveReplay,
+    wrong_ctx: "an observer function was handed a ctx other than the open RV_PACK_OBSERVE_REPLAY call's",
+    wrong_call: "an observer function was called outside RV_PACK_OBSERVE_REPLAY",
 };
 
 /// The functions in an `RvPackHelpArgs`.

@@ -131,7 +131,7 @@
 //!   when the Host refuses a file request, whose failure no answer would
 //!   bring.
 //! - A panic loading, attaching, starting a run, making a Pack or
-//!   answering help becomes a refusal. A panic in [`Pack::render`] refuses that
+//!   observing replay or answering help becomes a refusal. A panic in [`Pack::render`] refuses that
 //!   render, a panic in a tool call ends that call as a failure, and a
 //!   panic while something the Plugin owns drops stays inside the Plugin;
 //!   none unwinds across the C boundary.
@@ -158,7 +158,7 @@ mod tool_info;
 pub use entry::entry;
 pub use file::{DirEntry, FileError, FileErrorKind, FileFuture, FileType, Stat};
 pub use lua::{LuaError, LuaKind, LuaPrelude, LuaValue, drop_userdata};
-pub use pack::{BoxFuture, Pack, PackInfo, Preparation, RenderContext};
+pub use pack::{BoxFuture, Pack, PackInfo, Preparation, RenderContext, ReplayCall, ReplayOutcome};
 pub use runvil_plugin_sys as sys;
 pub use tool::{Caller, NextStep, ToolCall, ToolError, ToolErrorKind, ToolOutput, next_step};
 pub use tool_info::ToolInfo;

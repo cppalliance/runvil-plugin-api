@@ -30,16 +30,16 @@ mod tests {
         RV_FUNCTION, RV_HOST_ATTACH, RV_HOST_DETACH, RV_INTEGER, RV_LIGHTUSERDATA, RV_MAX_HELP,
         RV_MAX_LINE, RV_MAX_NAME, RV_MAX_PATH, RV_MAX_RESULT, RV_MAX_TOOL_JSON, RV_MAX_TOOL_TEXT,
         RV_MAX_USER_VALUES, RV_MAX_VALUES, RV_MAX_WRITE, RV_NIL, RV_NULL, RV_NUMBER, RV_OK,
-        RV_OPAQUE, RV_PACK_DELETE, RV_PACK_HELP, RV_PACK_NEW, RV_PACK_OPEN, RV_PACK_PREPARE,
-        RV_PACK_RENDER, RV_PENDING, RV_PLUGIN_LOAD, RV_PLUGIN_UNLOAD, RV_RESULT_BACKEND,
-        RV_RESULT_INVALID_ARGUMENTS, RV_RESULT_OTHER, RV_RESULT_TRANSPORT, RV_RESULT_TRUSTED,
-        RV_RESULT_UNTRUSTED, RV_RUN_BEGIN, RV_RUN_END, RV_STRING, RV_TABLE, RV_TABLE_LIST,
-        RV_TOOL_CALL, RV_TOOL_CANCEL, RV_USERDATA, RvAttachArgs, RvBytes, RvCall, RvCaller, RvCx,
-        RvDirEntries, RvDirEntry, RvFileAnswer, RvFileError, RvFileErrorKind, RvFileType,
-        RvFunctionInfo, RvHost, RvIter, RvKind, RvLoadArgs, RvLua, RvMark, RvMethod,
-        RvPackHelpArgs, RvPackInfo, RvPackNewArgs, RvPackOpenArgs, RvPackRenderArgs, RvPluginInfo,
-        RvResultKind, RvRunBeginArgs, RvStat, RvStatus, RvStr, RvToolCallArgs, RvToolInfo,
-        RvToolResult, RvUserdataType, RvValue, RvVerb, RvWaker,
+        RV_OPAQUE, RV_PACK_DELETE, RV_PACK_HELP, RV_PACK_NEW, RV_PACK_OBSERVE_REPLAY, RV_PACK_OPEN,
+        RV_PACK_PREPARE, RV_PACK_RENDER, RV_PENDING, RV_PLUGIN_LOAD, RV_PLUGIN_UNLOAD,
+        RV_RESULT_BACKEND, RV_RESULT_INVALID_ARGUMENTS, RV_RESULT_OTHER, RV_RESULT_TRANSPORT,
+        RV_RESULT_TRUSTED, RV_RESULT_UNTRUSTED, RV_RUN_BEGIN, RV_RUN_END, RV_STRING, RV_TABLE,
+        RV_TABLE_LIST, RV_TOOL_CALL, RV_TOOL_CANCEL, RV_USERDATA, RvAttachArgs, RvBytes, RvCall,
+        RvCaller, RvCx, RvDirEntries, RvDirEntry, RvFileAnswer, RvFileError, RvFileErrorKind,
+        RvFileType, RvFunctionInfo, RvHost, RvIter, RvKind, RvLoadArgs, RvLua, RvMark, RvMethod,
+        RvPackHelpArgs, RvPackInfo, RvPackNewArgs, RvPackObserveReplayArgs, RvPackOpenArgs,
+        RvPackRenderArgs, RvPluginInfo, RvResultKind, RvRunBeginArgs, RvStat, RvStatus, RvStr,
+        RvToolCallArgs, RvToolInfo, RvToolResult, RvUserdataType, RvValue, RvVerb, RvWaker,
     };
 
     /// One entry of the table in `layout.c`.
@@ -62,6 +62,8 @@ mod tests {
         safe fn rv_cpp_size_of_pack_render_args() -> usize;
         /// offsetof(RvPackRenderArgs, add_tool) as C++ sees it.
         safe fn rv_cpp_offset_of_pack_render_add_tool() -> usize;
+        safe fn rv_cpp_size_of_observe_replay_args() -> usize;
+        safe fn rv_cpp_offset_of_observe_replay_result() -> usize;
         /// sizeof(RvToolCallArgs) as C++ sees it.
         safe fn rv_cpp_size_of_tool_call_args() -> usize;
         /// `offsetof(RvToolCallArgs, model)` as C++ sees it.
@@ -240,6 +242,17 @@ mod tests {
             offset!(RvPackRenderArgs, offered_len),
             offset!(RvPackRenderArgs, refuse),
             offset!(RvPackRenderArgs, add_tool),
+            size!(RvPackObserveReplayArgs),
+            offset!(RvPackObserveReplayArgs, size),
+            offset!(RvPackObserveReplayArgs, caller),
+            offset!(RvPackObserveReplayArgs, ctx),
+            offset!(RvPackObserveReplayArgs, tool),
+            offset!(RvPackObserveReplayArgs, arguments),
+            offset!(RvPackObserveReplayArgs, section),
+            offset!(RvPackObserveReplayArgs, entry),
+            offset!(RvPackObserveReplayArgs, model),
+            offset!(RvPackObserveReplayArgs, result),
+            offset!(RvPackObserveReplayArgs, refuse),
             size!(RvWaker),
             offset!(RvWaker, ctx),
             offset!(RvWaker, wake),
@@ -397,6 +410,7 @@ mod tests {
             value!(RV_RUN_BEGIN),
             value!(RV_RUN_END),
             value!(RV_PACK_PREPARE),
+            value!(RV_PACK_OBSERVE_REPLAY),
             value!(RV_RESULT_UNTRUSTED),
             value!(RV_RESULT_TRUSTED),
             value!(RV_RESULT_INVALID_ARGUMENTS),
@@ -466,6 +480,18 @@ mod tests {
         assert_eq!(
             rv_cpp_offset_of_pack_render_add_tool(),
             offset_of!(RvPackRenderArgs, add_tool)
+        );
+    }
+
+    #[test]
+    fn cpp_sees_the_same_replay_arguments_as_rust() {
+        assert_eq!(
+            rv_cpp_size_of_observe_replay_args(),
+            size_of::<RvPackObserveReplayArgs>()
+        );
+        assert_eq!(
+            rv_cpp_offset_of_observe_replay_result(),
+            offset_of!(RvPackObserveReplayArgs, result)
         );
     }
 

@@ -56,6 +56,16 @@
 //!   tool call on `call->pack_run`.
 //! - [`RV_TOOL_CANCEL`] (6), with no arguments: frees `call->tool_call`,
 //!   the state of a tool call the Host has abandoned.
+//! - [`RV_PACK_OBSERVE_REPLAY`] (15), with an [`RvPackObserveReplayArgs`]:
+//!   restores private state from one recorded tool answer after the Host
+//!   has accepted it and before a live continuation can use that state.
+//!   Only the owning catalog entry's `observe_replay` flag opts in. A
+//!   render cannot opt in a new tool or alter a catalog tool's flag.
+//!   Each matching answer is observed once per reconstruction, including
+//!   errors and dropped calls. The Plugin validates and admits local work
+//!   promptly, without waiting, doing I/O or calling the live tool. It
+//!   returns [`RV_OK`] or refuses restoration. Any other status also stops
+//!   replay. The saved answer never changes.
 //! - [`RV_PACK_RENDER`] (7), with an [`RvPackRenderArgs`]: lends one run's
 //!   instance of a Pack the tools a section offered from it and the model
 //!   that will read them, and lists the tools the model is shown, with
@@ -306,7 +316,8 @@
 //! - Calls may run at the same time on different threads, with the
 //!   following exceptions. No two steps of one tool call run at the same time, and
 //!   [`RV_TOOL_CANCEL`] runs beside no step of its call.
-//!   [`RV_PACK_DELETE`] comes after every tool call and every render of
+//!   [`RV_PACK_OBSERVE_REPLAY`] calls for a run are serialized in answer order.
+//!   [`RV_PACK_DELETE`] comes after every call, observation and render of
 //!   its `pack_run` has ended, and runs beside no call that names it. So
 //!   [`RV_PACK_RENDER`] may run beside tool calls of its `pack_run` and
 //!   beside another render of it.
@@ -509,6 +520,8 @@ pub const RV_RUN_END: RvVerb = 13;
 /// calls RV_PACK_DELETE once, which drops any unfinished work. Never poll again
 /// after completion or deletion. Static Packs never receive this verb.
 pub const RV_PACK_PREPARE: RvVerb = 14;
+/// Observe a recorded answer with [`RvPackObserveReplayArgs`].
+pub const RV_PACK_OBSERVE_REPLAY: RvVerb = 15;
 
 /// How a tool call ended, in an [`RvToolResult`]. A fixed-width integer,
 /// as [`RvVerb`] is.
@@ -607,7 +620,7 @@ pub const RV_OPAQUE: RvKind = 10;
 /// The contract's major version, which [`RvHost`] reports.
 pub const RV_API_MAJOR: u32 = 0;
 /// The contract's minor version, which [`RvHost`] reports.
-pub const RV_API_MINOR: u32 = 13;
+pub const RV_API_MINOR: u32 = 14;
 
 /// The most bytes in a name segment, a version, or a wire name.
 pub const RV_MAX_NAME: usize = 64;
@@ -771,7 +784,7 @@ pub struct RvPackInfo {
 ///   `output_schema` (JSON object), and boolean hints `read_only_hint`,
 ///   `destructive_hint`, `idempotent_hint`, and `open_world_hint` (each omitted
 ///   or `null` when unset);
-/// - optional boolean execution flags `structured_output`, `survives_stop`,
+/// - optional boolean execution flags `structured_output`, `survives_stop`, `observe_replay`,
 ///   `describes_tools`, `model_only_call`, and `changes_files` (each defaulting
 ///   to `false` when omitted).
 #[repr(C)]
@@ -937,6 +950,36 @@ pub struct RvPackRenderArgs {
     /// Adds one tool the model is shown, once for each, in the order the
     /// model sees them. No two tools of one render share a name.
     pub add_tool: unsafe extern "C" fn(ctx: *mut c_void, info: *const RvToolInfo) -> RvStatus,
+}
+
+/// The Host lends [`RV_PACK_OBSERVE_REPLAY`] this record, including the
+/// strings and any result, for this call only on its calling thread. The
+/// Host owns all storage. The Plugin may copy data it needs to retain.
+/// All strings except `tool` have at most [`RV_MAX_RESULT`] bytes.
+#[repr(C)]
+#[derive(Debug)]
+pub struct RvPackObserveReplayArgs {
+    /// The size of this struct in bytes: `sizeof(RvPackObserveReplayArgs)`.
+    pub size: u32,
+    /// The original [`RV_CALLER_MODEL`] or [`RV_CALLER_SCRIPT`].
+    pub caller: RvCaller,
+    /// The Host's context, passed back only to `refuse` on this thread.
+    pub ctx: *mut c_void,
+    /// The catalog tool name local to this Pack, at most [`RV_MAX_NAME`] bytes.
+    pub tool: RvStr,
+    /// The JSON arguments of the original call.
+    pub arguments: RvStr,
+    /// The section that made the call.
+    pub section: RvStr,
+    /// The section entry, or empty when none is named.
+    pub entry: RvStr,
+    /// The model JSON object as in [`RvToolCallArgs`], or empty.
+    pub model: RvStr,
+    /// The saved output and trust or error, or NULL for a dropped call.
+    pub result: *const RvToolResult,
+    /// Declines restoration once with at most [`RV_MAX_LINE`] bytes of UTF-8
+    /// safe to display. Returns [`RV_ERR_REFUSED`].
+    pub refuse: unsafe extern "C" fn(ctx: *mut c_void, reason: RvStr) -> RvStatus,
 }
 
 /// Wakes a tool call or Pack preparation. The Plugin may call `wake` from any thread, any
@@ -1498,7 +1541,7 @@ pub struct RvCall {
     pub plugin: *mut c_void,
     /// One run's instance of a Pack: NULL going into [`RV_PACK_NEW`],
     /// which sets it, that pointer on [`RV_PACK_PREPARE`], [`RV_PACK_DELETE`],
-    /// [`RV_PACK_RENDER`], [`RV_PACK_OPEN`], [`RV_TOOL_CALL`], and
+    /// [`RV_PACK_RENDER`], [`RV_PACK_OBSERVE_REPLAY`], [`RV_PACK_OPEN`], [`RV_TOOL_CALL`], and
     /// [`RV_TOOL_CANCEL`], and NULL otherwise.
     pub pack_run: *mut c_void,
     /// The verb's own arguments: an [`RvLoadArgs`] for [`RV_PLUGIN_LOAD`],
@@ -1506,7 +1549,8 @@ pub struct RvCall {
     /// for [`RV_PACK_RENDER`], an [`RvPackOpenArgs`] for [`RV_PACK_OPEN`],
     /// an [`RvPackHelpArgs`] for [`RV_PACK_HELP`], an [`RvToolCallArgs`]
     /// for [`RV_TOOL_CALL`], an [`RvAttachArgs`] for [`RV_HOST_ATTACH`],
-    /// an [`RvRunBeginArgs`] for [`RV_RUN_BEGIN`], and NULL otherwise.
+    /// an [`RvRunBeginArgs`] for [`RV_RUN_BEGIN`], an [`RvPackObserveReplayArgs`]
+    /// for [`RV_PACK_OBSERVE_REPLAY`], and NULL otherwise.
     pub args: *const c_void,
     /// The state of one tool call: NULL going into the call's first
     /// [`RV_TOOL_CALL`], what the last step left on each later step and on
@@ -1546,18 +1590,19 @@ mod tests {
         RV_FUNCTION, RV_HOST_ATTACH, RV_HOST_DETACH, RV_INTEGER, RV_LIGHTUSERDATA, RV_MAX_HELP,
         RV_MAX_LINE, RV_MAX_NAME, RV_MAX_PATH, RV_MAX_RESULT, RV_MAX_TOOL_JSON, RV_MAX_TOOL_TEXT,
         RV_MAX_USER_VALUES, RV_MAX_VALUES, RV_MAX_WRITE, RV_NIL, RV_NULL, RV_NUMBER, RV_OK,
-        RV_OPAQUE, RV_PACK_DELETE, RV_PACK_HELP, RV_PACK_NEW, RV_PACK_OPEN, RV_PACK_PREPARE,
-        RV_PACK_RENDER, RV_PENDING, RV_PLUGIN_LOAD, RV_PLUGIN_UNLOAD, RV_RESULT_BACKEND,
-        RV_RESULT_INVALID_ARGUMENTS, RV_RESULT_OTHER, RV_RESULT_TRANSPORT, RV_RESULT_TRUSTED,
-        RV_RESULT_UNTRUSTED, RV_RUN_BEGIN, RV_RUN_END, RV_STRING, RV_TABLE, RV_TABLE_LIST,
-        RV_TOOL_CALL, RV_TOOL_CANCEL, RV_USERDATA,
+        RV_OPAQUE, RV_PACK_DELETE, RV_PACK_HELP, RV_PACK_NEW, RV_PACK_OBSERVE_REPLAY, RV_PACK_OPEN,
+        RV_PACK_PREPARE, RV_PACK_RENDER, RV_PENDING, RV_PLUGIN_LOAD, RV_PLUGIN_UNLOAD,
+        RV_RESULT_BACKEND, RV_RESULT_INVALID_ARGUMENTS, RV_RESULT_OTHER, RV_RESULT_TRANSPORT,
+        RV_RESULT_TRUSTED, RV_RESULT_UNTRUSTED, RV_RUN_BEGIN, RV_RUN_END, RV_STRING, RV_TABLE,
+        RV_TABLE_LIST, RV_TOOL_CALL, RV_TOOL_CANCEL, RV_USERDATA,
     };
     #[cfg(target_pointer_width = "64")]
     use super::{
         RvAttachArgs, RvBytes, RvCall, RvCx, RvDirEntries, RvDirEntry, RvFileAnswer, RvFileError,
         RvFunctionInfo, RvHost, RvIter, RvLoadArgs, RvLua, RvMark, RvMethod, RvPackHelpArgs,
-        RvPackInfo, RvPackNewArgs, RvPackOpenArgs, RvPackRenderArgs, RvPluginInfo, RvRunBeginArgs,
-        RvStat, RvStr, RvToolCallArgs, RvToolInfo, RvToolResult, RvUserdataType, RvValue, RvWaker,
+        RvPackInfo, RvPackNewArgs, RvPackObserveReplayArgs, RvPackOpenArgs, RvPackRenderArgs,
+        RvPluginInfo, RvRunBeginArgs, RvStat, RvStr, RvToolCallArgs, RvToolInfo, RvToolResult,
+        RvUserdataType, RvValue, RvWaker,
     };
 
     #[test]
@@ -1712,6 +1757,18 @@ mod tests {
         assert_eq!(offset_of!(RvPackRenderArgs, offered_len), 56);
         assert_eq!(offset_of!(RvPackRenderArgs, refuse), 64);
         assert_eq!(offset_of!(RvPackRenderArgs, add_tool), 72);
+
+        assert_eq!(size_of::<RvPackObserveReplayArgs>(), 112);
+        assert_eq!(offset_of!(RvPackObserveReplayArgs, size), 0);
+        assert_eq!(offset_of!(RvPackObserveReplayArgs, caller), 4);
+        assert_eq!(offset_of!(RvPackObserveReplayArgs, ctx), 8);
+        assert_eq!(offset_of!(RvPackObserveReplayArgs, tool), 16);
+        assert_eq!(offset_of!(RvPackObserveReplayArgs, arguments), 32);
+        assert_eq!(offset_of!(RvPackObserveReplayArgs, section), 48);
+        assert_eq!(offset_of!(RvPackObserveReplayArgs, entry), 64);
+        assert_eq!(offset_of!(RvPackObserveReplayArgs, model), 80);
+        assert_eq!(offset_of!(RvPackObserveReplayArgs, result), 96);
+        assert_eq!(offset_of!(RvPackObserveReplayArgs, refuse), 104);
     }
 
     #[test]
@@ -1943,6 +2000,7 @@ mod tests {
         assert_eq!(RV_RUN_BEGIN, 12);
         assert_eq!(RV_RUN_END, 13);
         assert_eq!(RV_PACK_PREPARE, 14);
+        assert_eq!(RV_PACK_OBSERVE_REPLAY, 15);
     }
 
     #[test]

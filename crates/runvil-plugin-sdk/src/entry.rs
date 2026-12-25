@@ -7,6 +7,7 @@
 mod file;
 mod pack;
 mod plugin;
+mod replay;
 mod scope;
 mod tool;
 
@@ -55,6 +56,7 @@ use crate::{Plugin, Refusal};
 /// - `RV_PACK_OPEN` by calling [`Pack::open`](crate::Pack::open);
 /// - `RV_PACK_RENDER` by calling [`Pack::render`](crate::Pack::render)
 ///   with the tools the section offered, and adding each tool it lists;
+/// - `RV_PACK_OBSERVE_REPLAY` by calling [`Pack::observe_replay`](crate::Pack::observe_replay);
 /// - `RV_TOOL_CALL` by polling the future of
 ///   [`Pack::call`](crate::Pack::call) once, with the answer to its file
 ///   request at hand and a waker over the Host's waker for the call, and
@@ -108,6 +110,7 @@ pub unsafe extern "C" fn entry<P: Plugin>(call: *mut RvCall) -> RvStatus {
             runvil_plugin_sys::RV_PACK_PREPARE => pack::prepare(call),
             RV_PACK_DELETE => pack::delete(call),
             RV_PACK_RENDER => pack::render(call),
+            runvil_plugin_sys::RV_PACK_OBSERVE_REPLAY => replay::observe(call),
             RV_PACK_OPEN => pack::open(call),
             RV_PACK_HELP => pack::help::<P>(call),
             RV_TOOL_CALL => tool::step(call),

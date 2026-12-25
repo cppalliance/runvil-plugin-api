@@ -61,6 +61,16 @@
  *   tool call on `call->pack_run`.
  * - `RV_TOOL_CANCEL` (6), with no arguments: frees `call->tool_call`,
  *   the state of a tool call the Host has abandoned.
+ * - `RV_PACK_OBSERVE_REPLAY` (15), with an `RvPackObserveReplayArgs`:
+ *   restores private state from one recorded tool answer after the Host
+ *   has accepted it and before a live continuation can use that state.
+ *   Only the owning catalog entry's `observe_replay` flag opts in. A
+ *   render cannot opt in a new tool or alter a catalog tool's flag.
+ *   Each matching answer is observed once per reconstruction, including
+ *   errors and dropped calls. The Plugin validates and admits local work
+ *   promptly, without waiting, doing I/O or calling the live tool. It
+ *   returns `RV_OK` or refuses restoration. Any other status also stops
+ *   replay. The saved answer never changes.
  * - `RV_PACK_RENDER` (7), with an `RvPackRenderArgs`: lends one run's
  *   instance of a Pack the tools a section offered from it and the model
  *   that will read them, and lists the tools the model is shown, with
@@ -311,7 +321,8 @@
  * - Calls may run at the same time on different threads, with the
  *   following exceptions. No two steps of one tool call run at the same time, and
  *   `RV_TOOL_CANCEL` runs beside no step of its call.
- *   `RV_PACK_DELETE` comes after every tool call and every render of
+ *   `RV_PACK_OBSERVE_REPLAY` calls for a run are serialized in answer order.
+ *   `RV_PACK_DELETE` comes after every call, observation and render of
  *   its `pack_run` has ended, and runs beside no call that names it. So
  *   `RV_PACK_RENDER` may run beside tool calls of its `pack_run` and
  *   beside another render of it.
@@ -444,6 +455,7 @@ typedef struct RvAttachArgs RvAttachArgs;
 typedef struct RvRunBeginArgs RvRunBeginArgs;
 typedef struct RvPackNewArgs RvPackNewArgs;
 typedef struct RvPackRenderArgs RvPackRenderArgs;
+typedef struct RvPackObserveReplayArgs RvPackObserveReplayArgs;
 typedef struct RvWaker RvWaker;
 typedef struct RvToolCallArgs RvToolCallArgs;
 typedef struct RvValue RvValue;
@@ -466,7 +478,7 @@ typedef struct RvCall RvCall;
 /**
  * The contract's minor version, which `RvHost` reports.
  */
-#define RV_API_MINOR 13
+#define RV_API_MINOR 14
 
 /**
  * The most bytes in a name segment, a version, or a wire name.
@@ -764,7 +776,7 @@ struct RvPackInfo {
  *   `output_schema` (JSON object), and boolean hints `read_only_hint`,
  *   `destructive_hint`, `idempotent_hint`, and `open_world_hint` (each omitted
  *   or `null` when unset);
- * - optional boolean execution flags `structured_output`, `survives_stop`,
+ * - optional boolean execution flags `structured_output`, `survives_stop`, `observe_replay`,
  *   `describes_tools`, `model_only_call`, and `changes_files` (each defaulting
  *   to `false` when omitted).
  */
@@ -1037,6 +1049,56 @@ struct RvPackRenderArgs {
    * model sees them. No two tools of one render share a name.
    */
   RvStatus (*add_tool)(void *ctx, const struct RvToolInfo *info);
+};
+
+/**
+ * The Host lends `RV_PACK_OBSERVE_REPLAY` this record, including the
+ * strings and any result, for this call only on its calling thread. The
+ * Host owns all storage. The Plugin may copy data it needs to retain.
+ * All strings except `tool` have at most `RV_MAX_RESULT` bytes.
+ */
+struct RvPackObserveReplayArgs {
+  /**
+   * The size of this struct in bytes: `sizeof(RvPackObserveReplayArgs)`.
+   */
+  uint32_t size;
+  /**
+   * The original `RV_CALLER_MODEL` or `RV_CALLER_SCRIPT`.
+   */
+  RvCaller caller;
+  /**
+   * The Host's context, passed back only to `refuse` on this thread.
+   */
+  void *ctx;
+  /**
+   * The catalog tool name local to this Pack, at most `RV_MAX_NAME` bytes.
+   */
+  struct RvStr tool;
+  /**
+   * The JSON arguments of the original call.
+   */
+  struct RvStr arguments;
+  /**
+   * The section that made the call.
+   */
+  struct RvStr section;
+  /**
+   * The section entry, or empty when none is named.
+   */
+  struct RvStr entry;
+  /**
+   * The model JSON object as in `RvToolCallArgs`, or empty.
+   */
+  struct RvStr model;
+  /**
+   * The saved output and trust or error, or NULL for a dropped call.
+   */
+  const struct RvToolResult *result;
+  /**
+   * Declines restoration once with at most `RV_MAX_LINE` bytes of UTF-8
+   * safe to display. Returns `RV_ERR_REFUSED`.
+   */
+  RvStatus (*refuse)(void *ctx, struct RvStr reason);
 };
 
 /**
@@ -1699,7 +1761,7 @@ struct RvCall {
   /**
    * One run's instance of a Pack: NULL going into `RV_PACK_NEW`,
    * which sets it, that pointer on `RV_PACK_PREPARE`, `RV_PACK_DELETE`,
-   * `RV_PACK_RENDER`, `RV_PACK_OPEN`, `RV_TOOL_CALL`, and
+   * `RV_PACK_RENDER`, `RV_PACK_OBSERVE_REPLAY`, `RV_PACK_OPEN`, `RV_TOOL_CALL`, and
    * `RV_TOOL_CANCEL`, and NULL otherwise.
    */
   void *pack_run;
@@ -1709,7 +1771,8 @@ struct RvCall {
    * for `RV_PACK_RENDER`, an `RvPackOpenArgs` for `RV_PACK_OPEN`,
    * an `RvPackHelpArgs` for `RV_PACK_HELP`, an `RvToolCallArgs`
    * for `RV_TOOL_CALL`, an `RvAttachArgs` for `RV_HOST_ATTACH`,
-   * an `RvRunBeginArgs` for `RV_RUN_BEGIN`, and NULL otherwise.
+   * an `RvRunBeginArgs` for `RV_RUN_BEGIN`, an `RvPackObserveReplayArgs`
+   * for `RV_PACK_OBSERVE_REPLAY`, and NULL otherwise.
    */
   const void *args;
   /**
@@ -1867,6 +1930,11 @@ struct RvCall {
  * after completion or deletion. Static Packs never receive this verb.
  */
 #define RV_PACK_PREPARE 14
+
+/**
+ * Observe a recorded answer with `RvPackObserveReplayArgs`.
+ */
+#define RV_PACK_OBSERVE_REPLAY 15
 
 /**
  * The call succeeded, and its text may hold data an attacker can

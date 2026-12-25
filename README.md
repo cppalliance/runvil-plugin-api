@@ -28,6 +28,7 @@ A Plugin loads once, names itself and inserts its Packs. The application can que
 | `RV_PACK_PREPARE` | Immediately after pending creation, then after each wake until the instance publishes its catalog or refuses |
 | `RV_PACK_OPEN` | When a section VM opens the Pack's native prelude |
 | `RV_PACK_RENDER` | When a section entry's first model round is about to show its tools, once for each of the section's two sets of tools that holds a tool of the Pack |
+| `RV_PACK_OBSERVE_REPLAY` | Once per accepted answer to a catalog tool that opted into replay observation |
 | `RV_TOOL_CALL` | Once for each step of a tool call, until a step ends the call |
 | `RV_TOOL_CANCEL` | When the Host abandons a call between two steps |
 | `RV_PACK_DELETE` | When abandoning preparation or after the last call and render finish |
@@ -48,11 +49,11 @@ edition = "2024"
 crate-type = ["cdylib"]
 
 [dependencies]
-runvil-plugin-sdk = { git = "https://github.com/cppalliance/runvil-plugin-api", version = "0.13" }
+runvil-plugin-sdk = { git = "https://github.com/cppalliance/runvil-plugin-api", version = "0.14" }
 serde_json = "1"
 
 [dev-dependencies]
-runvil-plugin-sdk = { git = "https://github.com/cppalliance/runvil-plugin-api", version = "0.13", features = ["test-support"] }
+runvil-plugin-sdk = { git = "https://github.com/cppalliance/runvil-plugin-api", version = "0.14", features = ["test-support"] }
 ```
 
 `src/lib.rs`:
@@ -219,6 +220,25 @@ It checks each listed tool as the Harness does, and then the render as a whole: 
 
 A Host can also link a Plugin crate in and pass `runvil_plugin_sdk::entry::<Acme>` to `PluginSetBuilder::with_plugin`. Two linked Plugins that both export `runvil_plugin` cannot share one binary, so a crate built both ways puts `export_plugin!` behind a feature of its own, as `examples/hello-plugin` does with `dll`.
 
+## Rebuilding private state on replay
+
+Use `ToolInfo::with_observe_replay(true)` on a catalog tool whose recorded answers rebuild state for later live calls. Leave it off for reads. The Host returns the saved output and trust unchanged. It calls the observer once per accepted answer in answer order, including errors and drops. Rendered aliases cannot opt themselves in.
+
+For example, a Pack that keeps a list of accepted additions can share this admission path with its live tool.
+
+```rust
+fn observe_replay(&self, call: ReplayCall<'_>) -> Result<(), Refusal> {
+    match call.outcome {
+        ReplayOutcome::Success { text, .. } => self.restore_add(call.arguments, text),
+        ReplayOutcome::Error { .. } | ReplayOutcome::Dropped => Ok(()),
+    }
+}
+```
+
+The strings borrow the Host's record for this call. Copy any data needed by a background worker before returning. The observer gets no live file desk, resources, or reply channel. Keep it synchronous and bounded. A refusal, a panic or a missing observer stops reconstruction. Exercise this path using `testing::PackRun::observe_replay` on a fresh instance.
+
+In C, `RvPackObserveReplayArgs` carries the original tool, arguments, caller, section, entry, model and a pointer to the saved `RvToolResult`. A null result means the call was dropped. Return `RV_OK` on success or invoke `refuse` on the calling thread.
+
 ## Writing a Plugin in C or C++
 
 `RvCall` appends `plugin_host` and `plugin_run` after `tool_call`. The Plugin owns the state. `RV_HOST_ATTACH` takes `RvAttachArgs` and may set `plugin_host`. `RV_RUN_BEGIN` takes `RvRunBeginArgs` and may set `plugin_run`. Each has its own `ctx` and `refuse`. The Host returns these pointers on Pack creation, render, open, tool steps, cancellation and deletion. Every successful begin gets one `RV_RUN_END` and every successful attachment gets one `RV_HOST_DETACH`, even for NULL state. Both teardown verbs take NULL `args`.
@@ -229,7 +249,7 @@ Include `runvil_plugin.h` and define `RvStatus runvil_plugin(RvCall *call)`. The
 
 ## Versions
 
-The contract's version is `RV_API_MAJOR`.`RV_API_MINOR`, and `runvil-plugin-sys` has the same version number. While the major version is 0, each version is its own contract, so a Plugin built for 0.13 loads only in a Host that speaks exactly 0.13. From 1.0, minor versions only add, and a Plugin built for 1.n loads in any Host that speaks 1.n or later.
+The contract's version is `RV_API_MAJOR`.`RV_API_MINOR`, and `runvil-plugin-sys` has the same version number. While the major version is 0, each version is its own contract, so a Plugin built for 0.14 loads only in a Host that speaks exactly 0.14. From 1.0, minor versions only add, and a Plugin built for 1.n loads in any Host that speaks 1.n or later.
 
 Cargo allows one package per `links` value in a build, and `runvil-plugin-sys` sets `links = "runvil_plugin"`, so a Host can never link two versions of the contract into one binary.
 

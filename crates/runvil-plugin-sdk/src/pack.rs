@@ -5,12 +5,53 @@ use std::future::Future;
 use std::pin::Pin;
 
 use crate::lua::{LuaError, LuaPrelude, LuaValue};
-use crate::tool::{ToolCall, ToolError, ToolOutput};
+use crate::tool::{Caller, ToolCall, ToolError, ToolErrorKind, ToolOutput};
 use crate::{Refusal, ToolInfo};
 
 /// A boxed future that is `Send`, which [`Pack::call`] returns. An
 /// implementation wraps its body in `Box::pin(async move { ... })`.
 pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
+
+/// One journaled tool answer. All fields borrow the Host's record for this call only.
+/// A Pack receives no file access, live resources or reply channel on replay.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ReplayCall<'a> {
+    /// The Pack-local catalog name used in [`ToolCall::tool`].
+    pub tool: &'a str,
+    /// The original arguments as JSON.
+    pub arguments: &'a str,
+    /// Who requested the call.
+    pub caller: Caller,
+    /// Section that made the call.
+    pub section: &'a str,
+    /// Section entry, or empty if absent.
+    pub entry: &'a str,
+    /// The model JSON object, or empty if absent.
+    pub model: &'a str,
+    /// The answer that the Host will return unchanged.
+    pub outcome: ReplayOutcome<'a>,
+}
+
+/// How the original tool call ended.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ReplayOutcome<'a> {
+    /// The tool returned output.
+    Success {
+        /// Output before wrapping as untrusted data.
+        text: &'a str,
+        /// Whether the original output was trusted.
+        trusted: bool,
+    },
+    /// The tool failed.
+    Error {
+        /// The original category of failure.
+        kind: ToolErrorKind,
+        /// The message the tool returned.
+        message: &'a str,
+    },
+    /// The call ended without a result.
+    Dropped,
+}
 
 /// How to prepare a dynamic execution catalog.
 #[derive(Debug, serde::Deserialize, serde::Serialize)]
@@ -124,6 +165,21 @@ pub trait Pack: Send + Sync + 'static {
         _mode: Preparation,
     ) -> Option<BoxFuture<'static, Result<serde_json::Value, Refusal>>> {
         None
+    }
+
+    /// Restore private state from a recorded answer for a catalog tool with
+    /// [`ToolInfo::observe_replay`] set. The Host delivers one observation for
+    /// each accepted answer on replay, in answer order, before live continuation.
+    /// Validate and admit local work here. Return promptly without waiting for
+    /// background work or reissuing the original tool call.
+    ///
+    /// # Errors
+    /// Refuse when restoration would leave inconsistent state. The Host aborts
+    /// reconstruction on refusal. By default an opted-in tool refuses replay.
+    fn observe_replay(&self, _call: ReplayCall<'_>) -> Result<(), Refusal> {
+        Err(Refusal::new(
+            "the Pack declared observe_replay but has no observer",
+        ))
     }
 
     /// Performs one call of the tool `call` names.
