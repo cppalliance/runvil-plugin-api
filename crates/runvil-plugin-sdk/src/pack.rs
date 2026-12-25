@@ -228,11 +228,12 @@ pub trait Pack: Send + Sync + 'static {
 pub struct RenderContext<'a> {
     /// The section entry, the value a prompt's Lua reads as `sys.id`.
     pub entry: &'a str,
-    /// The JSON text of an object that describes the model of the entry's
-    /// first round: `server`, `name`, `description`, `context` (the window
-    /// in tokens), `thinking` (`"never"`, `"always"`, or `"switchable"`),
-    /// and `provider` when the Host's catalog names one. A later version
-    /// adds a fact as a new key, so a Pack ignores a key it does not know.
+    /// JSON describing the first loop round's model: `server`, `name`,
+    /// `description` and `thinking`, plus `context` (the window in tokens)
+    /// and `provider` when known. `thinking` describes capability (`"always"`,
+    /// `"switchable"` or `"never"`). The Harness also uses `"never"` for
+    /// unknown support. The prompt selects effort and thinking budget
+    /// separately. Ignore unfamiliar keys so the Host can add facts later.
     pub model: &'a str,
 }
 
