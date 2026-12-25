@@ -145,12 +145,12 @@
  *   the Pack lists stays fixed for that section entry.
  * - `entry` is the section entry, the value a prompt's Lua reads as
  *   `sys.id`. `model` is the JSON text of an object that describes the
- *   model of the entry's first round, with the keys `server`, `name`,
- *   `description`, `context` (the window in tokens), and `thinking`
- *   (`"never"`, `"always"`, or `"switchable"`), and `provider` when the
- *   Host's catalog names one. A model the Host's catalog does not hold
- *   reports `"never"`. A later version adds a fact as a new key, so a
- *   Plugin ignores a key it does not know.
+ *   model of the entry's first loop round, with the keys `server`, `name`,
+ *   `description` and `thinking`, plus `context` (the window in tokens)
+ *   and `provider` when known. `thinking` describes the model's capability
+ *   (`"always"`, `"switchable"` or `"never"`). The Harness also uses
+ *   `"never"` for unknown support. The prompt selects effort and thinking
+ *   budget separately. A Plugin ignores unfamiliar keys.
  * - `offered` points at `offered_len` `RvToolInfo` values, one for each
  *   tool the section offered from this Pack in this set, in the order
  *   they were offered. Each `json` holds the JSON text of that tool's
@@ -961,8 +961,8 @@ struct RvPackRenderArgs {
   struct RvStr entry;
   /**
    * The JSON text of an object that describes the model of the entry's
-   * first round: `server`, `name`, `description`, `context`, `thinking`,
-   * and `provider` when the Host's catalog names one.
+   * first loop round: `server`, `name`, `description` and `thinking`,
+   * plus `context` and `provider` when known.
    */
   struct RvStr model;
   /**
