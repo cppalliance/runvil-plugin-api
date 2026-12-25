@@ -58,6 +58,7 @@ pub(super) struct Session {
     pub(super) tools: Vec<ToolInfo>,
     /// The Markdown help text an `RV_PACK_HELP` call supplied.
     pub(super) help: Option<String>,
+    pub(super) metadata: Option<serde_json::Value>,
     /// The result a step finished its call with.
     pub(super) result: Option<Result<ToolOutput, ToolError>>,
     /// The file request a step made.
@@ -104,6 +105,7 @@ pub(super) fn open(
         packs: Vec::new(),
         tools: Vec::new(),
         help: None,
+        metadata: None,
         result: None,
         request: None,
     }));

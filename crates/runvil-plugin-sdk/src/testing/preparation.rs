@@ -103,6 +103,7 @@ fn one_installation_has_independent_views_and_deletes_each_pending_pack_once() {
     let run = allowed.begin_run().unwrap();
     let pack = run.new_pack("example/tools").unwrap();
     assert_eq!(pack.tools()[0].name, "find");
+    assert_eq!(pack.catalog_metadata(), &json!({"generation":1}));
     assert_eq!(DROPPED.load(Ordering::SeqCst), 0);
     assert!(
         denied

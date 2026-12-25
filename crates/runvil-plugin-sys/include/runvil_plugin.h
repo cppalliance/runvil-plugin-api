@@ -917,8 +917,8 @@ struct RvRunBeginArgs {
 };
 
 /**
- * Wakes one tool call. The Plugin may call `wake` from any thread, any
- * number of times, from the call's first step until
+ * Wakes a tool call or Pack preparation. The Plugin may call `wake` from any thread, any
+ * number of times, from the first step or preparation poll until
  * `RV_PLUGIN_UNLOAD` returns. The Host keeps what `ctx` points at
  * valid until then. A wake after its call has ended does nothing for
  * that call.
@@ -1779,7 +1779,8 @@ struct RvCall {
  * the answer is ready. A wake during the step counts, so a step that
  * wants the next one right away calls `wake` and then returns this. A
  * step may also come that no wake asked for, but never while a file
- * request waits for its answer. Only `RV_TOOL_CALL` returns it.
+ * request waits for its answer. Both `RV_PACK_NEW` and `RV_PACK_PREPARE`
+ * also return this status while a catalog is being prepared.
  */
 #define RV_PENDING 7
 

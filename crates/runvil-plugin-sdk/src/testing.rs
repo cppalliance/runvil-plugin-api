@@ -280,17 +280,23 @@ impl<'a> Run<'a> {
                 // nothing else uses.
                 unsafe { (self.loaded().entry)(&raw mut call) }
             });
-            if status == RV_PENDING {
-                if call.verb == runvil_plugin_sys::RV_PACK_PREPARE {
-                    assert!(waker.wait(WAIT_LIMIT), "pending Pack did not wake");
-                } else {
-                    self.loaded().wakers.borrow_mut().push(Arc::clone(&waker));
-                }
-                call.verb = runvil_plugin_sys::RV_PACK_PREPARE;
-                continue;
-            }
-            if let Err(error) = session.rejection(status) {
-                if call.verb == runvil_plugin_sys::RV_PACK_PREPARE {
+            let pending = status == RV_PENDING;
+            let preparing = call.verb == runvil_plugin_sys::RV_PACK_PREPARE;
+            let result = session
+                .rejection(if pending { RV_OK } else { status })
+                .and_then(|()| {
+                    if pending && call.pack_run.is_null() {
+                        Err(Failure::Misused("pending Pack requires an instance"))
+                    } else if pending && (!session.tools.is_empty() || session.metadata.is_some()) {
+                        Err(Failure::Misused("pending Pack published catalog data"))
+                    } else if !preparing && session.metadata.is_some() {
+                        Err(Failure::Misused("metadata requires RV_PACK_PREPARE"))
+                    } else {
+                        Ok(())
+                    }
+                });
+            if let Err(error) = result {
+                if preparing || (pending && !call.pack_run.is_null()) {
                     call.verb = RV_PACK_DELETE;
                     call.args = ptr::null();
                     // SAFETY: creation transferred this Pack to the test driver.
@@ -298,12 +304,22 @@ impl<'a> Run<'a> {
                 }
                 return Err(error);
             }
+            if pending {
+                if preparing {
+                    assert!(waker.wait(WAIT_LIMIT), "pending Pack did not wake");
+                } else {
+                    self.loaded().wakers.borrow_mut().push(Arc::clone(&waker));
+                }
+                call.verb = runvil_plugin_sys::RV_PACK_PREPARE;
+                continue;
+            }
             break session;
         };
         Ok(PackRun {
             run: Rc::clone(self),
             pack_id: pack.split_once('/').map_or(pack, |(_, id)| id).to_owned(),
             instance: call.pack_run,
+            metadata: session.metadata.take().unwrap_or_default(),
             tools: mem::take(&mut session.tools),
             rendered: RefCell::new(Vec::new()),
             files: Files::new(),
@@ -451,6 +467,7 @@ pub struct PackRun<'a> {
     pack_id: String,
     /// What `RV_PACK_NEW` left in `call->pack_run`.
     instance: *mut c_void,
+    metadata: serde_json::Value,
     tools: Vec<ToolInfo>,
     /// The names of the model-facing tools a render of this instance has
     /// listed, which a test may call as the model does.
@@ -463,6 +480,12 @@ pub struct PackRun<'a> {
 }
 
 impl PackRun<'_> {
+    /// The public catalog metadata, or JSON null for a static Pack.
+    #[must_use]
+    pub fn catalog_metadata(&self) -> &serde_json::Value {
+        &self.metadata
+    }
+
     /// The tools the instance added as it was made, in order.
     #[must_use]
     pub fn tools(&self) -> &[ToolInfo] {

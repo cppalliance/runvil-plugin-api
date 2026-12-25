@@ -463,7 +463,8 @@ pub const RV_ERR_UNSUPPORTED: RvStatus = 6;
 /// the answer is ready. A wake during the step counts, so a step that
 /// wants the next one right away calls `wake` and then returns this. A
 /// step may also come that no wake asked for, but never while a file
-/// request waits for its answer. Only [`RV_TOOL_CALL`] returns it.
+/// request waits for its answer. Both [`RV_PACK_NEW`] and [`RV_PACK_PREPARE`]
+/// also return this status while a catalog is being prepared.
 pub const RV_PENDING: RvStatus = 7;
 /// A file operation failed. No function returns it: it is the `status` of
 /// an [`RvFileAnswer`], whose `error` says what went wrong.
@@ -938,8 +939,8 @@ pub struct RvPackRenderArgs {
     pub add_tool: unsafe extern "C" fn(ctx: *mut c_void, info: *const RvToolInfo) -> RvStatus,
 }
 
-/// Wakes one tool call. The Plugin may call `wake` from any thread, any
-/// number of times, from the call's first step until
+/// Wakes a tool call or Pack preparation. The Plugin may call `wake` from any thread, any
+/// number of times, from the first step or preparation poll until
 /// [`RV_PLUGIN_UNLOAD`] returns. The Host keeps what `ctx` points at
 /// valid until then. A wake after its call has ended does nothing for
 /// that call.
@@ -1545,8 +1546,8 @@ mod tests {
         RV_FUNCTION, RV_HOST_ATTACH, RV_HOST_DETACH, RV_INTEGER, RV_LIGHTUSERDATA, RV_MAX_HELP,
         RV_MAX_LINE, RV_MAX_NAME, RV_MAX_PATH, RV_MAX_RESULT, RV_MAX_TOOL_JSON, RV_MAX_TOOL_TEXT,
         RV_MAX_USER_VALUES, RV_MAX_VALUES, RV_MAX_WRITE, RV_NIL, RV_NULL, RV_NUMBER, RV_OK,
-        RV_OPAQUE, RV_PACK_DELETE, RV_PACK_HELP, RV_PACK_NEW, RV_PACK_OPEN, RV_PACK_RENDER,
-        RV_PENDING, RV_PLUGIN_LOAD, RV_PLUGIN_UNLOAD, RV_RESULT_BACKEND,
+        RV_OPAQUE, RV_PACK_DELETE, RV_PACK_HELP, RV_PACK_NEW, RV_PACK_OPEN, RV_PACK_PREPARE,
+        RV_PACK_RENDER, RV_PENDING, RV_PLUGIN_LOAD, RV_PLUGIN_UNLOAD, RV_RESULT_BACKEND,
         RV_RESULT_INVALID_ARGUMENTS, RV_RESULT_OTHER, RV_RESULT_TRANSPORT, RV_RESULT_TRUSTED,
         RV_RESULT_UNTRUSTED, RV_RUN_BEGIN, RV_RUN_END, RV_STRING, RV_TABLE, RV_TABLE_LIST,
         RV_TOOL_CALL, RV_TOOL_CANCEL, RV_USERDATA,
@@ -1941,6 +1942,7 @@ mod tests {
         assert_eq!(RV_HOST_DETACH, 11);
         assert_eq!(RV_RUN_BEGIN, 12);
         assert_eq!(RV_RUN_END, 13);
+        assert_eq!(RV_PACK_PREPARE, 14);
     }
 
     #[test]

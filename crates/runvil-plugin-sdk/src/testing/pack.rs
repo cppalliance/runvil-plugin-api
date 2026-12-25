@@ -157,11 +157,13 @@ fn validate_tool(
 const CATALOG_METADATA: Field = field!("the catalog metadata", 8_388_608, 8_388_608);
 pub(super) unsafe extern "C" fn metadata(ctx: *mut c_void, help: RvStr) -> RvStatus {
     answer(ctx, &PACK_NEW, |session| {
-        if session.help.is_some() {
+        if session.metadata.is_some() {
             return Err("metadata was called twice");
         }
         // SAFETY: the contract makes `help` valid for its length during this call.
-        session.help = Some(unsafe { CATALOG_METADATA.read(help) }?);
+        let text = unsafe { CATALOG_METADATA.read(help) }?;
+        session.metadata =
+            Some(serde_json::from_str(&text).map_err(|_| "invalid catalog metadata JSON")?);
         Ok(RV_OK)
     })
 }
