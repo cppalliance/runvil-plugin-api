@@ -64,3 +64,15 @@ extern "C" std::size_t rv_cpp_size_of_pack_help_args(void) {
 extern "C" RvEntry rv_cpp_entry(void) {
     return &runvil_plugin;
 }
+
+extern "C" std::size_t rv_cpp_offset_of_tool_call_emit(void) {
+    return offsetof(RvToolCallArgs, emit);
+}
+
+extern "C" std::size_t rv_cpp_offset_of_tool_call_request_permission(void) {
+    return offsetof(RvToolCallArgs, request_permission);
+}
+
+extern "C" std::size_t rv_cpp_offset_of_tool_call_permission_answer(void) {
+    return offsetof(RvToolCallArgs, permission_answer);
+}

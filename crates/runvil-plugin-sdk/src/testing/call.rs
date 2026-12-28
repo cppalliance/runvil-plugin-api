@@ -4,18 +4,59 @@
 use std::ffi::c_void;
 
 use runvil_plugin_sys::{
-    RV_MAX_RESULT, RV_OK, RV_PENDING, RV_RESULT_BACKEND, RV_RESULT_INVALID_ARGUMENTS,
-    RV_RESULT_OTHER, RV_RESULT_TRANSPORT, RV_RESULT_TRUSTED, RV_RESULT_UNTRUSTED, RvStatus,
-    RvToolResult,
+    RV_MAX_RESULT, RV_MAX_TOOL_JSON, RV_MAX_TOOL_TEXT, RV_OK, RV_PENDING, RV_RESULT_BACKEND,
+    RV_RESULT_INVALID_ARGUMENTS, RV_RESULT_OTHER, RV_RESULT_TRANSPORT, RV_RESULT_TRUSTED,
+    RV_RESULT_UNTRUSTED, RvStatus, RvStr, RvToolResult,
 };
 
 use super::file::FINISH_AFTER_REQUEST;
 use super::session::{Field, Session, Shape, TOOL_CALL, answer, field, shape};
 use super::{Failure, ToolResult};
-use crate::{ToolError, ToolErrorKind, ToolOutput};
+use crate::{PermissionRequest, ToolError, ToolErrorKind, ToolOutput};
 
 const RESULT: Shape = shape!("finish", "result", "RvToolResult");
 const TEXT: Field = field!("the result's text", 16_777_216, RV_MAX_RESULT);
+const OUTPUT: Field = field!("the emitted text", 65536, RV_MAX_TOOL_TEXT);
+const QUESTION: Field = field!("the permission request", 262_144, RV_MAX_TOOL_JSON);
+
+/// # Safety
+/// The Plugin lends readable text for the duration of this callback.
+pub(super) unsafe extern "C" fn emit(ctx: *mut c_void, text: RvStr) -> RvStatus {
+    answer(ctx, &TOOL_CALL, |session| {
+        if session.result.is_some() {
+            return Err("a step called emit after it called finish");
+        }
+        // SAFETY: the Plugin lends the string for this call.
+        let text = unsafe { OUTPUT.read(text) }?;
+        if session.output.len() + text.len() > RV_MAX_TOOL_TEXT {
+            return Err("a step emitted more than 65536 bytes");
+        }
+        session.output.push_str(&text);
+        Ok(RV_OK)
+    })
+}
+
+/// # Safety
+/// The Plugin lends readable JSON for the duration of this callback.
+pub(super) unsafe extern "C" fn request_permission(ctx: *mut c_void, json: RvStr) -> RvStatus {
+    answer(ctx, &TOOL_CALL, |session| {
+        if session.result.is_some() {
+            return Err("a step made a permission request after it called finish");
+        }
+        if session.request.is_some() || session.permission.is_some() {
+            return Err("a step made a permission request after another request");
+        }
+        // SAFETY: the Plugin lends the string for this call.
+        let json = unsafe { QUESTION.read(json) }?;
+        // Serde also accepts a sequence for a struct. Require an object.
+        let request = serde_json::from_str::<PermissionRequest>(&json)
+            .ok()
+            .filter(|r| json.trim_start().starts_with('{') && r.valid())
+            .ok_or("invalid permission request")?;
+        session.permission = Some(request);
+        Ok(RV_OK)
+    })
+}
 
 /// Records the result a step ends its call with, validated; returns
 /// `RV_OK` or `RV_ERR_MISUSE`.
@@ -26,6 +67,9 @@ pub(super) unsafe extern "C" fn finish(ctx: *mut c_void, result: *const RvToolRe
         }
         if session.request.is_some() {
             return Err(FINISH_AFTER_REQUEST);
+        }
+        if session.permission.is_some() {
+            return Err("a step called finish after it made a permission request");
         }
         // SAFETY: the contract makes `result` point at a readable
         // `RvToolResult` during this call.
@@ -84,6 +128,75 @@ mod tests {
     use crate::testing::fixture::{self, ANSWERS, Breach, CANCELS, LENT, ORIGIN, WAKER};
     use crate::testing::{Failure, Files};
     use crate::{Caller, ToolError, ToolErrorKind, ToolOutput};
+
+    use crate::entry::rv_str;
+    use crate::testing::{
+        file,
+        session::{self, Verb},
+    };
+    use runvil_plugin_sys::{RV_ERR_MISUSE, RV_MAX_TOOL_JSON, RV_MAX_TOOL_TEXT, RV_OK};
+
+    const VALID: &str = r#"{"action":"files.read","target":"a","details":[]}"#;
+
+    #[test]
+    fn review_requires_one_complete_bounded_object() {
+        for invalid in [
+            "",
+            r#"["read","a",[]]"#,
+            r#"{"action":"read","target":"a"}"#,
+            r#"{"action":"read","target":"a","details":[],"extra":true}"#,
+            r#"{"action":"read","target":"a","target":"b","details":[]}"#,
+            r#"{"action":"Read","target":"a","details":[]}"#,
+            r#"{"action":"read","target":" ","details":[]}"#,
+            r#"{"action":"read","target":"a","details":[[" ","x"]]}"#,
+            r#"{"action":"read","target":"a","details":[["label",1]]}"#,
+            &format!("{VALID}{}", " ".repeat(RV_MAX_TOOL_JSON)),
+        ] {
+            let (status, step) = session::open(Verb::ToolCall, |ctx| {
+                // SAFETY: the text is live throughout this step.
+                unsafe { super::request_permission(ctx, rv_str(invalid)) }
+            });
+            assert_eq!(status, RV_ERR_MISUSE);
+            assert!(step.permission.is_none());
+        }
+    }
+
+    #[test]
+    fn permission_and_file_requests_share_one_slot() {
+        for first in 0..3 {
+            let (status, step) = session::open(Verb::ToolCall, |ctx| {
+                // SAFETY: these literals remain live throughout the callbacks.
+                unsafe {
+                    if first == 0 {
+                        assert_eq!(file::file_stat(ctx, rv_str("a")), RV_OK);
+                    } else {
+                        assert_eq!(super::request_permission(ctx, rv_str(VALID)), RV_OK);
+                    }
+                    if first == 1 {
+                        file::file_stat(ctx, rv_str("a"))
+                    } else {
+                        super::request_permission(ctx, rv_str(VALID))
+                    }
+                }
+            });
+            assert_eq!(status, RV_ERR_MISUSE);
+            assert!(step.misuse.is_some());
+        }
+    }
+
+    #[test]
+    fn previews_share_a_step_budget() {
+        let full = "a".repeat(RV_MAX_TOOL_TEXT);
+        let (status, step) = session::open(Verb::ToolCall, |ctx| {
+            // SAFETY: both strings remain live during the callbacks.
+            unsafe {
+                assert_eq!(super::emit(ctx, rv_str(&full)), RV_OK);
+                super::emit(ctx, rv_str("x"))
+            }
+        });
+        assert_eq!(status, RV_ERR_MISUSE);
+        assert_eq!(step.output, full);
+    }
 
     #[test]
     fn a_call_that_follows_the_contract_ends_with_its_result_and_no_cancel() {

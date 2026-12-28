@@ -1,6 +1,6 @@
 //! `RV_TOOL_CALL` and `RV_TOOL_CANCEL`: running the future of a tool call
 //! one step at a time, with a waker over the Host's that wakes the call,
-//! taking its file requests to the Host and bringing the answers back,
+//! taking its requests to the Host and bringing the answers back,
 //! ending the call with its result, and dropping the future of a call
 //! the Host abandoned.
 
@@ -18,7 +18,6 @@ use runvil_plugin_sys::{
 
 use super::pack::pack_of;
 use super::{args, contain, file, panic_message, read_str, rv_str, size_field};
-use crate::file::Requests;
 use crate::names::cut;
 use crate::tool::CallState;
 use crate::{BoxFuture, Caller, Pack, ToolCall, ToolError, ToolErrorKind, ToolOutput};
@@ -80,11 +79,10 @@ impl Wake for CallWaker {
 struct OwnedState(NonNull<CallState>);
 
 impl OwnedState {
-    /// The file requests of the call, which each step carries to the
-    /// Host and back.
-    fn requests(&self) -> &Requests {
+    /// State shared by the step and the tool future.
+    fn get(&self) -> &CallState {
         // SAFETY: the allocation lives until this owner drops.
-        &unsafe { self.0.as_ref() }.requests
+        unsafe { self.0.as_ref() }
     }
 }
 
@@ -142,7 +140,7 @@ fn panicked(payload: &(dyn std::any::Any + Send)) -> ToolError {
 
 /// Answers `RV_TOOL_CALL`: starts the call when `call->tool_call` is
 /// NULL, takes in the answer the step carries, polls the call's future
-/// once, and either hands the Host the call's next file request and
+/// once, and either hands the Host the call's next request and
 /// returns `RV_PENDING` with the call's state in `call->tool_call`, or
 /// frees that state and ends the call through the Host's `finish`. Every
 /// return other than `RV_PENDING` leaves no state behind.
@@ -189,15 +187,31 @@ pub(super) unsafe fn step(call: *mut RvCall) -> RvStatus {
     };
     // The answer is valid only for this step, so it is copied before the
     // future that waits for it runs.
+    let requests = &open.state.get().requests;
+    if args.permission_answer != runvil_plugin_sys::RV_PERMISSION_NONE
+        && !requests.awaits_permission()
+    {
+        contain(move || drop(open));
+        return RV_ERR_MISUSE;
+    }
     // SAFETY: `args` belongs to the open step.
-    unsafe { file::receive(open.state.requests(), args) };
-    match open.poll() {
+    unsafe { file::receive(requests, args) };
+    let poll = open.poll();
+    if let Some(preview) = &open.state.get().preview {
+        let text = preview.take();
+        if let Some(emit) = args.emit.filter(|_| !text.is_empty()) {
+            // SAFETY: the step is open on this thread and owns the text
+            // until the callback returns. Delivery is best effort.
+            let _status = unsafe { emit(args.ctx, rv_str(&text)) };
+        }
+    }
+    match poll {
         Poll::Pending => {
             // A request goes out only after a poll that left the call
             // open, so a future that ended or panicked in that poll leaves
             // no request with the Host.
             // SAFETY: `args` belongs to the open step.
-            let refused = unsafe { file::send(open.state.requests(), args) };
+            let refused = unsafe { file::send(&open.state.get().requests, args) };
             if refused {
                 // The refusal is the answer the request's future gets,
                 // and it is here already. No request is with the Host,
@@ -261,8 +275,10 @@ unsafe fn start(call: *mut RvCall, args: &RvToolCallArgs) -> Result<Box<Call>, R
     if caller == Caller::Script && !model.is_empty() {
         return Err(RV_ERR_MISUSE);
     }
-    let state =
+    let mut state =
         CallState::new(tool, arguments, resources).with_origin(caller, section, entry, model);
+    state.review = args.request_permission.is_some();
+    state.preview = args.emit.map(|_| crate::tool::Preview::default());
     // SAFETY: `args` belongs to the open step.
     Call::start(pack, state, args.waker).map_err(|error| unsafe { finish(args, &Err(error)) })
 }
@@ -343,12 +359,14 @@ mod tests {
         RvCall, RvStatus, RvStr, RvToolCallArgs,
     };
 
+    use crate::PermissionRequest;
     use crate::entry::{entry, rv_str, size_field};
-    use crate::testing::{self, Failure};
+    use crate::testing::{self, Decision, Failure, Files};
     use crate::{
         BoxFuture, Caller, Pack, PackInfo, Plugin, Refusal, ToolCall, ToolError, ToolErrorKind,
         ToolInfo, ToolOutput, next_step,
     };
+    use runvil_plugin_sys::{RV_MAX_TOOL_JSON, RV_MAX_TOOL_TEXT, RV_PERMISSION_ALLOW_ONCE};
 
     /// How many `Guard` values are alive: one sits in each `slow` call's
     /// future, so the count shows whether the future was dropped.
@@ -482,6 +500,9 @@ mod tests {
                 "keeps",
                 "guarded",
                 "idle",
+                "review",
+                "skip",
+                "preview",
             ]
             .into_iter()
             .map(|name| ToolInfo::new(name, "A tool.", schema()))
@@ -499,6 +520,20 @@ mod tests {
                         call.arguments()
                     ))),
                     "page" => Ok(ToolOutput::untrusted("text from outside")),
+                    "review" => reviewed(call).await,
+                    "skip" => {
+                        call.request_permission(|| panic!("review must be lazy"))
+                            .await?;
+                        call.emit("done");
+                        Ok(ToolOutput::trusted("result"))
+                    }
+                    "preview" => {
+                        call.emit(&"a".repeat(RV_MAX_TOOL_TEXT - 1));
+                        call.emit("é");
+                        next_step().await;
+                        call.emit("last");
+                        Ok(ToolOutput::untrusted("complete"))
+                    }
                     "fails" => Err(failure(call.arguments())),
                     "slow" => {
                         let _guard = Guard::new();
@@ -519,6 +554,175 @@ mod tests {
                     _ => Ok(ToolOutput::trusted(waits(call).await)),
                 }
             })
+        }
+    }
+
+    async fn reviewed(call: ToolCall<'_>) -> Result<ToolOutput, ToolError> {
+        let path = call.arguments();
+        call.request_permission(|| {
+            PermissionRequest::new("files.search", path)
+                .detail("Text", "TODO")
+                .detail("Files", "*.rs")
+        })
+        .await?;
+        let bytes = call
+            .read(path)
+            .await
+            .map_err(|e| ToolError::new(ToolErrorKind::Other, e.text()))?;
+        call.emit("read\n");
+        call.request_permission(|| {
+            PermissionRequest::new("remote.submit", "example.org")
+                .detail("Bytes", bytes.len().to_string())
+        })
+        .await?;
+        call.emit("sent\n");
+        Ok(ToolOutput::untrusted(String::from_utf8_lossy(&bytes)))
+    }
+
+    #[test]
+    fn output_alone_skips_the_builder_in_the_same_step() {
+        let loaded = testing::load::<Tools>().unwrap();
+        let pack = loaded.new_pack("acme/tools").unwrap();
+        for caller in [Caller::Model, Caller::Script] {
+            let mut call = pack
+                .start("skip", "{}")
+                .with_caller(caller)
+                .with_output(|text| assert_eq!(text, "done"));
+            assert_eq!(call.step(), Ok(Some(Ok(ToolOutput::trusted("result")))));
+        }
+    }
+
+    #[test]
+    fn progress_is_bounded_between_steps_and_independent_of_results() {
+        let loaded = testing::load::<Tools>().unwrap();
+        let pack = loaded.new_pack("acme/tools").unwrap();
+        let updates = Arc::new(Mutex::new(Vec::new()));
+        let capture = updates.clone();
+        let result = pack
+            .start("preview", "{}")
+            .with_output(move |text| capture.lock().unwrap().push(text.to_owned()))
+            .run();
+        assert_eq!(
+            *updates.lock().unwrap(),
+            ["a".repeat(RV_MAX_TOOL_TEXT - 1), "last".to_owned()]
+        );
+        assert_eq!(result, Ok(Ok(ToolOutput::untrusted("complete"))));
+        assert_eq!(result, pack.call("preview", "{}"));
+    }
+
+    #[test]
+    fn decisions_apply_once_and_stay_with_their_call() {
+        let loaded = testing::load::<Tools>().unwrap();
+        let pack = loaded
+            .new_pack("acme/tools")
+            .unwrap()
+            .with_files(Files::new().file("/a", "TODO"));
+        let mut allowed = pack
+            .start("review", "/a")
+            .with_approval(|_| Decision::AllowOnce);
+        let mut denied = pack
+            .start("review", "/a")
+            .with_approval(|r| {
+                if r.action() == "files.search" {
+                    assert_eq!(r.target(), "/a");
+                    assert_eq!(
+                        r.details(),
+                        [
+                            ("Text".into(), "TODO".into()),
+                            ("Files".into(), "*.rs".into())
+                        ]
+                    );
+                    Decision::AllowOnce
+                } else {
+                    assert_eq!(
+                        r,
+                        &PermissionRequest::new("remote.submit", "example.org")
+                            .detail("Bytes", "4")
+                    );
+                    Decision::Deny
+                }
+            })
+            .with_output(|text| assert_eq!(text, "read\n"));
+        for _ in 0..3 {
+            assert_eq!(allowed.step(), Ok(None));
+            assert_eq!(denied.step(), Ok(None));
+        }
+        assert_eq!(
+            denied.run().unwrap().unwrap_err().message(),
+            "permission denied"
+        );
+        assert_eq!(allowed.run(), Ok(Ok(ToolOutput::untrusted("TODO"))));
+        let mut abandoned = pack
+            .start("review", "/a")
+            .with_approval(|_| Decision::AllowOnce);
+        assert_eq!(abandoned.step(), Ok(None));
+        drop(abandoned);
+        let mut refused = pack
+            .start("review", "/missing")
+            .with_approval(|_| Decision::Deny);
+        assert_eq!(refused.step(), Ok(None));
+        assert_eq!(
+            refused.step(),
+            Ok(Some(Err(ToolError::new(
+                ToolErrorKind::Other,
+                "permission denied"
+            ))))
+        );
+    }
+
+    #[test]
+    fn approval_preserves_file_policy_and_rejects_invalid_questions_locally() {
+        let loaded = testing::load::<Tools>().unwrap();
+        let pack = loaded
+            .new_pack("acme/tools")
+            .unwrap()
+            .with_files(Files::new().fails(
+                "/private",
+                crate::FileError::new(crate::FileErrorKind::Denied, "restricted"),
+            ));
+        for path in [" ", &"x".repeat(RV_MAX_TOOL_JSON)] {
+            let error = pack
+                .start("review", path)
+                .with_approval(|_| panic!("invalid question"))
+                .run()
+                .unwrap()
+                .unwrap_err();
+            assert_eq!(error.kind(), ToolErrorKind::Other);
+        }
+        let result = pack
+            .start("review", "/private")
+            .with_approval(|_| Decision::AllowOnce)
+            .run();
+        assert_eq!(result, pack.call("review", "/private"));
+        assert_eq!(result.unwrap().unwrap_err().message(), "restricted");
+    }
+
+    #[test]
+    fn a_lost_reviewer_or_missing_answer_cannot_approve() {
+        unsafe extern "C" fn lost(call: *mut RvCall) -> RvStatus {
+            // SAFETY: the fake Host made the call and its live arguments.
+            unsafe {
+                replace_step_args(call, |mut args| {
+                    if args.permission_answer == RV_PERMISSION_ALLOW_ONCE {
+                        match args.caller {
+                            RV_CALLER_SCRIPT => args.request_permission = None,
+                            _ => args.permission_answer = 0,
+                        }
+                    }
+                    args
+                })
+            }
+        }
+        // SAFETY: the wrapper changes only the optional callback or answer.
+        let loaded = unsafe { testing::load_entry(lost) }.unwrap();
+        let pack = loaded.new_pack("acme/tools").unwrap();
+        for caller in [Caller::Script, Caller::Model] {
+            let mut call = pack
+                .start("review", "/a")
+                .with_caller(caller)
+                .with_approval(|_| Decision::AllowOnce);
+            assert_eq!(call.step(), Ok(None));
+            assert!(matches!(call.step(), Ok(Some(Err(_)))));
         }
     }
 

@@ -49,11 +49,11 @@ edition = "2024"
 crate-type = ["cdylib"]
 
 [dependencies]
-runvil-plugin-sdk = { git = "https://github.com/cppalliance/runvil-plugin-api", version = "0.15" }
+runvil-plugin-sdk = { git = "https://github.com/cppalliance/runvil-plugin-api", version = "0.16" }
 serde_json = "1"
 
 [dev-dependencies]
-runvil-plugin-sdk = { git = "https://github.com/cppalliance/runvil-plugin-api", version = "0.15", features = ["test-support"] }
+runvil-plugin-sdk = { git = "https://github.com/cppalliance/runvil-plugin-api", version = "0.16", features = ["test-support"] }
 ```
 
 `src/lib.rs`:
@@ -116,10 +116,28 @@ export_plugin!(Acme);
 - `ToolInfo` holds the tool's `input_schema` (and optional `output_schema`) as `serde_json::Value`, along with optional title, MCP hints, and execution flags, and crosses the C ABI as compact JSON text inside `RvToolInfo`. Tool call arguments cross as JSON text, which a Plugin parses from `call.arguments()`.
 - `call.caller()` says whether a model round (`Caller::Model`) or a section's Lua script (`Caller::Script`) asked for the call. `call.section()` names the section that made the call, `call.entry()` is the section entry (`sys.id`) when the Host names one, and `call.model()` is the JSON text describing the model of the round that asked for the call, or `None` on a script call.
 - `call.resources()` is what the Host offers every Plugin, such as the address and the key of a service: the JSON text of an object keyed by resource name, as it was when the call started, and `{}` when the Host offers nothing. A Plugin parses it the same way. It can hold a key, so no `Debug` in the SDK prints it, and a Plugin puts none of it in an output or a failure.
-- A tool call is a future the Host polls once per step. A `Pending` parks the call, and the Host sends the next step when the future's waker is woken. So a call may wait on a waker like any Rust future: on a timer, a channel, or a task on a runtime the Plugin owns. A future that returns `Pending` without arranging a wake, and without a file request, parks for good. A call that does a long job awaits `next_step()` every so often, which ends the step and wakes the call for the next one, so that no step works for long and the Host can abandon the call between two steps.
+- A tool call is a future the Host polls once per step. A `Pending` parks the call, and the Host sends the next step when the future's waker is woken. So a call may wait on a waker like any Rust future: on a timer, a channel, or a task on a runtime the Plugin owns. A future that returns `Pending` without arranging a wake, and without a file or permission request, parks for good. A call that does a long job awaits `next_step()` every so often, which ends the step and wakes the call for the next one, so that no step works for long and the Host can abandon the call between two steps.
 - A tool reaches the files of its run through its `ToolCall`. `stat`, `list`, `read`, and `read_range` read them, and `write`, `append`, `mkdir`, `remove`, `rename`, and `copy` change them. Each returns a future, as in `call.read(path).await`. Awaiting it ends the step with a request to the Host, and a later step goes on with the answer, so the run's policy applies to every operation. An operation that fails resolves to a `FileError` with a kind and the Host's words for what went wrong, and the call goes on, so the tool decides what the model reads. An answer comes only with a step, so a file method is awaited inside the future that `Pack::call` returns. A file future gets its answer only when a step polls it, so it does not work inside a set that polls a child only after that child's waker fired, such as `FuturesUnordered`.
 - A tool that changes files says so with `ToolInfo::with_changes_files(true)`. Of the calls one reply of a model asks for, the Host runs a call of such a tool by itself, so two changes of one reply happen in the order the reply lists them.
 - A panic during load, attachment, run creation, Pack creation, help or rendering reaches the Host as a refusal. A panic in a tool call ends that call as a failure.
+
+### Approval and progress
+
+Describe the attempt after validating the arguments and before doing the work:
+
+```rust
+call.request_permission(|| {
+    PermissionRequest::new("files.search", directory)
+        .detail("Text to find", pattern)
+        .detail("Files to include", file_filter)
+}).await?;
+```
+
+The Host chooses review at the start of each call. By default the SDK skips the closure and continues in the same step. With review enabled, `?` stops the tool on denial, invalid input or a lost decision. Approval covers one attempt under the existing access policy. Check that the target still matches before acting. Keep credentials out of the request and progress.
+
+Use `call.emit(&format!("{searched} files searched\n"));` before yielding. The SDK combines up to 65,536 bytes of UTF-8 per step, including the final step. The Host may drop updates. Return the complete `ToolOutput` as usual.
+
+Run the [review example](crates/runvil-plugin-sdk/examples/review.rs) with `cargo run -p runvil-plugin-sdk --features test-support --example review`. The fake Host uses `with_approval` to deny one search and allow the next, and `with_output` to show progress. Each option works independently.
 
 ### Choosing where state lives
 
@@ -182,7 +200,7 @@ assert_eq!(pack.call("greet", "{}"), Ok(Ok(ToolOutput::trusted("Hello."))));
 
 `Loaded::pack_help`, `Loaded::pack_tools` and `Loaded::tool_help` work directly on the load. `Loaded::new_pack` is shorthand for a private attachment and run. To test sharing, reuse the same `Attachment` across executions and the same `Run` for each execution's Packs.
 
-`load` returns the Plugin's name, version, and Packs, or the failure the Harness would report. `new_pack` returns one run's instance with its tools. `call` runs a tool call to its end as the Harness does: it sends a step, and after each step that parks the call it waits until the Plugin has woken the call, or goes on at once when the step made a file request. A call that nothing wakes fails its test after 60 seconds, with a sentence that says so, and does not hang it. `start` hands back a `Call` whose caller, section, entry, and model a test can set with `with_caller`, `with_section`, `with_entry`, and `with_model` before calling `run`, or whose steps the test sends one at a time with `step`, and `wait` blocks until the call is due its next one. Dropping each value sends the verb that frees what it stands for.
+`load` returns the Plugin's name, version, and Packs, or the failure the Harness would report. `new_pack` returns one run's instance with its tools. `call` runs a tool call to its end as the Harness does: it sends a step, and after each step that parks the call it waits until the Plugin has woken the call, or goes on at once when the step made a file or permission request. A call that nothing wakes fails its test after 60 seconds, with a sentence that says so, and does not hang it. `start` hands back a `Call` whose caller, section, entry, and model a test can set with `with_caller`, `with_section`, `with_entry`, and `with_model` before calling `run`, or whose steps the test sends one at a time with `step`, and `wait` blocks until the call is due its next one. Dropping each value sends the verb that frees what it stands for.
 
 Every call is lent `{}` as the Host's resources, unless `with_resources` gives the run another text:
 
@@ -245,11 +263,13 @@ In C, `RvPackObserveReplayArgs` carries the original tool, arguments, caller, se
 
 `RV_PACK_HELP` uses only `plugin`. An empty `RvPackHelpArgs.tool` requests Markdown through `set_help` and generic schemas through `add_tool`, with the same validation as Pack creation. A named tool requests only its Markdown notes.
 
-Include `runvil_plugin.h` and define `RvStatus runvil_plugin(RvCall *call)`. The header's opening comment is the whole contract: the verbs, who calls what on which thread, and what the Plugin must free on every path. The functions a Plugin may call back come with the verb they serve, in its arguments struct behind `call->args` (an `RvLoadArgs` for `RV_PLUGIN_LOAD`, an `RvPackNewArgs` for `RV_PACK_NEW`, an `RvPackRenderArgs` for `RV_PACK_RENDER`, an `RvToolCallArgs` for `RV_TOOL_CALL`), and each takes that struct's `ctx` first. A step of a tool call makes one file request through one of the nine file functions in its `RvToolCallArgs`, such as `file_read` or `file_write`, and returns `RV_PENDING`, and the call's next step finds the answer behind `answer` in its own `RvToolCallArgs`. A step that returns `RV_PENDING` without a file request parks its call, and the Host owes it no step until a wake. So such a step first calls `args->waker.wake(args->waker.ctx)` when it wants the next step right away, or a thread of the Plugin makes that call later, when what the tool call waits for is there. `wake` takes the `ctx` of its own `RvWaker` and not the step's, and it is the one function a Plugin may call on any thread, until `RV_PLUGIN_UNLOAD` returns. `caller` (`RV_CALLER_MODEL` or `RV_CALLER_SCRIPT`), `section`, `entry`, and `model` in the same `RvToolCallArgs` tell the step who asked for the call, which section and entry made it, and the JSON text describing the round's model on a model call; `call->resources` carries the JSON text of what the Host offers every Plugin. A Plugin that shapes its tools for a model answers `RV_PACK_RENDER`: its `RvPackRenderArgs` holds the section entry in `entry`, the model as JSON text in `model`, the tools the section offered in `offered` and `offered_len`, and the functions `add_tool` and `refuse`. The Plugin calls `add_tool` once for each tool the model is shown and returns `RV_OK`. A Plugin that does not render answers `RV_ERR_UNSUPPORTED`, and the model is shown the offered tools as they are. `tests/c-layout` compiles the header as C99 and as C++ on every CI run.
+Include `runvil_plugin.h` and define `RvStatus runvil_plugin(RvCall *call)`. The header's opening comment is the whole contract: the verbs, who calls what on which thread, and what the Plugin must free on every path. The functions a Plugin may call back come with the verb they serve, in its arguments struct behind `call->args` (an `RvLoadArgs` for `RV_PLUGIN_LOAD`, an `RvPackNewArgs` for `RV_PACK_NEW`, an `RvPackRenderArgs` for `RV_PACK_RENDER`, an `RvToolCallArgs` for `RV_TOOL_CALL`), and each takes that struct's `ctx` first. A step of a tool call makes one file request through one of the nine file functions in its `RvToolCallArgs`, such as `file_read` or `file_write`, and returns `RV_PENDING`, and the call's next step finds the answer behind `answer` in its own `RvToolCallArgs`. A step that returns `RV_PENDING` without a file or permission request parks its call, and the Host owes it no step until a wake. So such a step first calls `args->waker.wake(args->waker.ctx)` when it wants the next step right away, or a thread of the Plugin makes that call later, when what the tool call waits for is there. `wake` takes the `ctx` of its own `RvWaker` and not the step's, and it is the one function a Plugin may call on any thread, until `RV_PLUGIN_UNLOAD` returns. `caller` (`RV_CALLER_MODEL` or `RV_CALLER_SCRIPT`), `section`, `entry`, and `model` in the same `RvToolCallArgs` tell the step who asked for the call, which section and entry made it, and the JSON text describing the round's model on a model call; `call->resources` carries the JSON text of what the Host offers every Plugin. A Plugin that shapes its tools for a model answers `RV_PACK_RENDER`: its `RvPackRenderArgs` holds the section entry in `entry`, the model as JSON text in `model`, the tools the section offered in `offered` and `offered_len`, and the functions `add_tool` and `refuse`. The Plugin calls `add_tool` once for each tool the model is shown and returns `RV_OK`. A Plugin that does not render answers `RV_ERR_UNSUPPORTED`, and the model is shown the offered tools as they are. `tests/c-layout` compiles the header as C99 and as C++ on every CI run.
+
+For review, call `args->request_permission(args->ctx, json)` when enabled instead of making a file request. For example, send `{"action":"files.search","target":"/src","details":[["Text","TODO"]]}`. After `RV_OK`, return `RV_PENDING` and wait for `permission_answer` on the next step. Proceed only on `RV_PERMISSION_ALLOW_ONCE`. The Host can also supply `emit` for progress. Use the current step's callbacks and `ctx` only during that step, before `finish`.
 
 ## Versions
 
-The contract's version is `RV_API_MAJOR`.`RV_API_MINOR`, and `runvil-plugin-sys` has the same version number. While the major version is 0, each version is its own contract, so a Plugin built for 0.15 loads only in a Host that speaks exactly 0.15. From 1.0, minor versions only add, and a Plugin built for 1.n loads in any Host that speaks 1.n or later.
+The contract's version is `RV_API_MAJOR`.`RV_API_MINOR`, and `runvil-plugin-sys` has the same version number. While the major version is 0, each version is its own contract, so a Plugin built for 0.16 loads only in a Host that speaks exactly 0.16. From 1.0, minor versions only add, and a Plugin built for 1.n loads in any Host that speaks 1.n or later.
 
 Cargo allows one package per `links` value in a build, and `runvil-plugin-sys` sets `links = "runvil_plugin"`, so a Host can never link two versions of the contract into one binary.
 

@@ -31,12 +31,13 @@ mod tests {
         RV_MAX_LINE, RV_MAX_NAME, RV_MAX_PATH, RV_MAX_RESULT, RV_MAX_TOOL_JSON, RV_MAX_TOOL_TEXT,
         RV_MAX_USER_VALUES, RV_MAX_VALUES, RV_MAX_WRITE, RV_NIL, RV_NULL, RV_NUMBER, RV_OK,
         RV_OPAQUE, RV_PACK_DELETE, RV_PACK_HELP, RV_PACK_NEW, RV_PACK_OBSERVE_REPLAY, RV_PACK_OPEN,
-        RV_PACK_PREPARE, RV_PACK_RENDER, RV_PENDING, RV_PLUGIN_LOAD, RV_PLUGIN_UNLOAD,
-        RV_RESULT_BACKEND, RV_RESULT_INVALID_ARGUMENTS, RV_RESULT_OTHER, RV_RESULT_TRANSPORT,
-        RV_RESULT_TRUSTED, RV_RESULT_UNTRUSTED, RV_RUN_BEGIN, RV_RUN_END, RV_STRING, RV_TABLE,
-        RV_TABLE_LIST, RV_TOOL_CALL, RV_TOOL_CANCEL, RV_USERDATA, RvAttachArgs, RvBytes, RvCall,
-        RvCaller, RvCx, RvDirEntries, RvDirEntry, RvFileAnswer, RvFileError, RvFileErrorKind,
-        RvFileType, RvFunctionInfo, RvHost, RvIter, RvKind, RvLoadArgs, RvLua, RvMark, RvMethod,
+        RV_PACK_PREPARE, RV_PACK_RENDER, RV_PENDING, RV_PERMISSION_ALLOW_ONCE, RV_PERMISSION_DENY,
+        RV_PERMISSION_NONE, RV_PLUGIN_LOAD, RV_PLUGIN_UNLOAD, RV_RESULT_BACKEND,
+        RV_RESULT_INVALID_ARGUMENTS, RV_RESULT_OTHER, RV_RESULT_TRANSPORT, RV_RESULT_TRUSTED,
+        RV_RESULT_UNTRUSTED, RV_RUN_BEGIN, RV_RUN_END, RV_STRING, RV_TABLE, RV_TABLE_LIST,
+        RV_TOOL_CALL, RV_TOOL_CANCEL, RV_USERDATA, RvAttachArgs, RvBytes, RvCall, RvCaller, RvCx,
+        RvDirEntries, RvDirEntry, RvFileAnswer, RvFileError, RvFileErrorKind, RvFileType,
+        RvFunctionInfo, RvHost, RvIter, RvKind, RvLoadArgs, RvLua, RvMark, RvMethod,
         RvPackHelpArgs, RvPackInfo, RvPackNewArgs, RvPackObserveReplayArgs, RvPackOpenArgs,
         RvPackRenderArgs, RvPluginInfo, RvResultKind, RvRunBeginArgs, RvStat, RvStatus, RvStr,
         RvToolCallArgs, RvToolInfo, RvToolResult, RvUserdataType, RvValue, RvVerb, RvWaker,
@@ -70,6 +71,9 @@ mod tests {
         safe fn rv_cpp_size_of_tool_call_args() -> usize;
         /// `offsetof(RvToolCallArgs, model)` as C++ sees it.
         safe fn rv_cpp_offset_of_tool_call_model() -> usize;
+        safe fn rv_cpp_offset_of_tool_call_permission_answer() -> usize;
+        safe fn rv_cpp_offset_of_tool_call_request_permission() -> usize;
+        safe fn rv_cpp_offset_of_tool_call_emit() -> usize;
         /// `sizeof(RvLua)` as C++ sees it.
         safe fn rv_cpp_size_of_lua() -> usize;
         /// `sizeof(RvPackOpenArgs)` as C++ sees it.
@@ -281,6 +285,9 @@ mod tests {
             offset!(RvToolCallArgs, section),
             offset!(RvToolCallArgs, entry),
             offset!(RvToolCallArgs, model),
+            offset!(RvToolCallArgs, emit),
+            offset!(RvToolCallArgs, request_permission),
+            offset!(RvToolCallArgs, permission_answer),
         ]
     }
 
@@ -448,6 +455,9 @@ mod tests {
             value!(RV_OPAQUE),
             value!(RV_API_MAJOR),
             value!(RV_API_MINOR),
+            value!(RV_PERMISSION_NONE),
+            value!(RV_PERMISSION_ALLOW_ONCE),
+            value!(RV_PERMISSION_DENY),
             value!(RV_MAX_NAME),
             value!(RV_MAX_LINE),
             value!(RV_MAX_PATH),
@@ -500,6 +510,18 @@ mod tests {
 
     #[test]
     fn cpp_sees_the_same_tool_call_arguments_as_rust() {
+        assert_eq!(
+            rv_cpp_offset_of_tool_call_emit(),
+            offset_of!(RvToolCallArgs, emit)
+        );
+        assert_eq!(
+            rv_cpp_offset_of_tool_call_request_permission(),
+            offset_of!(RvToolCallArgs, request_permission)
+        );
+        assert_eq!(
+            rv_cpp_offset_of_tool_call_permission_answer(),
+            offset_of!(RvToolCallArgs, permission_answer)
+        );
         assert_eq!(rv_cpp_size_of_tool_call_args(), size_of::<RvToolCallArgs>());
         assert_eq!(
             rv_cpp_offset_of_tool_call_model(),

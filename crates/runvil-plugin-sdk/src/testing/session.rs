@@ -65,6 +65,8 @@ pub(super) struct Session {
     pub(super) result: Option<Result<ToolOutput, ToolError>>,
     /// The file request a step made.
     pub(super) request: Option<Request>,
+    pub(super) permission: Option<crate::PermissionRequest>,
+    pub(super) output: String,
 }
 
 /// The name and version a Plugin gave `describe_plugin`, copied.
@@ -110,6 +112,8 @@ pub(super) fn open(
         metadata: None,
         result: None,
         request: None,
+        permission: None,
+        output: String::new(),
     }));
     // A call inside a call, on one thread, keeps the outer call's session.
     let outer = OPEN.with(|open| open.replace(session));

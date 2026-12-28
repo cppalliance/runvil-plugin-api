@@ -5,10 +5,105 @@
 use std::fmt;
 use std::future::Future;
 use std::pin::Pin;
+use std::sync::{Mutex, PoisonError};
 use std::task::{Context, Poll};
 
 use crate::file::{Answer, Request, Requests};
+use crate::names::cut;
 use crate::{DirEntry, FileFuture, Stat};
+use runvil_plugin_sys::{RV_MAX_TOOL_JSON, RV_MAX_TOOL_TEXT};
+
+/// One proposed attempt. Use the effective target and arguments, omitting
+/// secrets. The Host can use the action and target for policy and show
+/// the ordered details to a person.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PermissionRequest {
+    action: String,
+    target: String,
+    details: Vec<(String, String)>,
+}
+
+impl PermissionRequest {
+    /// Describe an action (1 to 64 ASCII lowercase letters, digits, dots,
+    /// underscores or hyphens) on a nonblank target.
+    #[must_use]
+    pub fn new(action: impl Into<String>, target: impl Into<String>) -> Self {
+        Self {
+            action: action.into(),
+            target: target.into(),
+            details: Vec::new(),
+        }
+    }
+
+    /// Append a nonblank label and its display value.
+    #[must_use]
+    pub fn detail(mut self, label: impl Into<String>, value: impl Into<String>) -> Self {
+        self.details.push((label.into(), value.into()));
+        self
+    }
+
+    /// The machine-readable action name.
+    #[must_use]
+    pub fn action(&self) -> &str {
+        &self.action
+    }
+
+    /// The effective destination of this attempt.
+    #[must_use]
+    pub fn target(&self) -> &str {
+        &self.target
+    }
+
+    /// Display labels and values in insertion order.
+    #[must_use]
+    pub fn details(&self) -> &[(String, String)] {
+        &self.details
+    }
+
+    pub(crate) fn valid(&self) -> bool {
+        (1..=64).contains(&self.action.len())
+            && self
+                .action
+                .bytes()
+                .all(|c| matches!(c, b'a'..=b'z' | b'0'..=b'9' | b'.' | b'_' | b'-'))
+            && !self.target.trim().is_empty()
+            && self
+                .details
+                .iter()
+                .all(|(label, _)| !label.trim().is_empty())
+    }
+
+    fn encode(&self) -> Result<String, ToolError> {
+        let invalid = || ToolError::new(ToolErrorKind::Other, "invalid permission request");
+        if !self.valid() {
+            return Err(invalid());
+        }
+        let json = serde_json::to_string(self).map_err(|_| invalid())?;
+        if json.len() > RV_MAX_TOOL_JSON {
+            return Err(ToolError::new(
+                ToolErrorKind::Other,
+                format!("the permission request exceeds {RV_MAX_TOOL_JSON} bytes"),
+            ));
+        }
+        Ok(json)
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct Preview(Mutex<String>);
+
+impl fmt::Debug for Preview {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Preview").finish_non_exhaustive()
+    }
+}
+
+impl Preview {
+    pub(crate) fn take(&self) -> String {
+        std::mem::take(&mut *self.0.lock().unwrap_or_else(PoisonError::into_inner))
+    }
+}
 
 /// Who asked for a [`ToolCall`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -110,6 +205,36 @@ impl<'a> ToolCall<'a> {
     #[must_use]
     pub fn resources(&self) -> &'a str {
         self.state.resources.text()
+    }
+
+    /// Send plain text progress before this step returns. The SDK combines
+    /// updates up to the step's byte limit and the Host may discard them.
+    /// Keep secrets out of progress. Return the complete result separately.
+    pub fn emit(&self, text: &str) {
+        if let Some(preview) = &self.state.preview {
+            let mut pending = preview.0.lock().unwrap_or_else(PoisonError::into_inner);
+            let space = RV_MAX_TOOL_TEXT - pending.len();
+            pending.push_str(cut(text, space));
+        }
+    }
+
+    /// Ask once before acting. When the Host skips review this completes
+    /// immediately without invoking `build`. Otherwise await it directly,
+    /// as for a [`FileFuture`]. Existing access checks still apply.
+    ///
+    /// # Errors
+    /// Returns [`ToolErrorKind::Other`] on invalid or oversized requests,
+    /// refusal or a missing decision. Stop before acting on any error.
+    pub async fn request_permission(
+        &self,
+        build: impl FnOnce() -> PermissionRequest,
+    ) -> Result<(), ToolError> {
+        if !self.state.review {
+            return Ok(());
+        }
+        self.ask(Request::Permission(build().encode()?), drop)
+            .await
+            .map_err(|error| ToolError::new(ToolErrorKind::Other, error.text()))
     }
 
     /// What `path` names. A link is reported as a link, not as what it
@@ -278,6 +403,8 @@ pub(crate) struct CallState {
     /// The call's file requests: its futures queue them, and its steps
     /// take them to the Host and bring the answers back.
     pub(crate) requests: Requests,
+    pub(crate) review: bool,
+    pub(crate) preview: Option<Preview>,
 }
 
 impl CallState {
@@ -293,6 +420,8 @@ impl CallState {
             entry: None,
             model: None,
             requests: Requests::default(),
+            review: false,
+            preview: None,
         }
     }
 
@@ -473,6 +602,25 @@ mod tests {
         fn wake(self: Arc<Self>) {
             self.0.fetch_add(1, Ordering::SeqCst);
         }
+    }
+
+    #[test]
+    fn questions_use_exact_json_and_validate_before_queueing() {
+        use super::PermissionRequest;
+        let request = PermissionRequest::new("files.read_2-x", "/a");
+        assert_eq!(
+            request.encode().unwrap(),
+            r#"{"action":"files.read_2-x","target":"/a","details":[]}"#
+        );
+        assert!(request.detail(" ", "x").encode().is_err());
+        for action in ["", "Read", "a/b", "é", &"x".repeat(65)] {
+            assert!(PermissionRequest::new(action, "target").encode().is_err());
+        }
+        assert!(
+            PermissionRequest::new("x".repeat(64), "target")
+                .encode()
+                .is_ok()
+        );
     }
 
     #[test]

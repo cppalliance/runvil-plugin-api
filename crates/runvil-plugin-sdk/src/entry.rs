@@ -2,7 +2,7 @@
 //! verb of the contract for the Plugin type it is instantiated with. The
 //! code of each verb sits in the child module of the object it acts on:
 //! `plugin`, `scope`, `pack`, or `tool`. The child module `file` hands a tool
-//! call's file requests to the Host and copies the Host's answers.
+//! call's requests to the Host and copies the Host's answers.
 
 mod file;
 mod pack;
@@ -61,7 +61,7 @@ use crate::{Plugin, Refusal};
 ///   [`Pack::call`](crate::Pack::call) once, with the answer to its file
 ///   request at hand and a waker over the Host's waker for the call, and
 ///   then ending the call with its result when the future is ready, or
-///   else handing the Host the call's next file request;
+///   else handing the Host the call's next request;
 /// - `RV_TOOL_CANCEL` by dropping that future;
 /// - any other verb with `RV_ERR_UNSUPPORTED`.
 ///

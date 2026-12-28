@@ -201,10 +201,11 @@ impl fmt::Display for FileError {
 
 impl std::error::Error for FileError {}
 
-/// One file operation a tool call asks its Host for, with copies of the
-/// paths and the bytes the call named.
+/// One file operation or permission question in call order.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Request {
+    /// A complete, validated question as JSON.
+    Permission(String),
     /// What the path names.
     Stat(String),
     /// The entries of the directory at the path.
@@ -269,6 +270,7 @@ impl Request {
     /// Host.
     fn fault(&self) -> Option<FileError> {
         let (paths, bytes): ([&str; 2], &[u8]) = match self {
+            Request::Permission(_) => return None,
             Request::Stat(path)
             | Request::List(path)
             | Request::Read { path, .. }
@@ -301,7 +303,7 @@ pub(crate) struct Answer {
     pub(crate) bytes: Vec<u8>,
 }
 
-/// The file requests of one tool call, on their way to the Host and
+/// The requests of one tool call, on their way to the Host and
 /// back. A [`FileFuture`] queues its request here, each step hands the
 /// oldest one to the Host, and the next step puts the Host's answer here
 /// for the future to take. The Host holds one request of a call at a
@@ -328,6 +330,7 @@ struct Queue {
 /// The request that is with the Host.
 #[derive(Debug)]
 struct Sent {
+    permission: bool,
     /// The request's number.
     number: u64,
     /// Whether the request's future still waits. The answer to a request
@@ -382,6 +385,13 @@ impl Requests {
         self.lock().sent.is_some()
     }
 
+    pub(crate) fn awaits_permission(&self) -> bool {
+        self.lock()
+            .sent
+            .as_ref()
+            .is_some_and(|sent| sent.permission)
+    }
+
     /// Keeps `answer` as the answer to the request that is with the Host,
     /// which the Host then holds no more. The answer is discarded when the
     /// request's future was dropped, and when no request is with the Host.
@@ -402,7 +412,7 @@ impl Requests {
     /// request at the Host whose answer would bring the call's next
     /// step, so the caller wakes the call.
     ///
-    /// The lock is held while `hand_over` runs. It calls a file function
+    /// The lock is held while `hand_over` runs. It calls a function
     /// of the Host, which only takes the request and so reaches nothing
     /// here.
     pub(crate) fn send(&self, hand_over: impl FnOnce(&Request) -> Result<(), FileError>) -> bool {
@@ -416,6 +426,7 @@ impl Requests {
         match hand_over(&request) {
             Ok(()) => {
                 queue.sent = Some(Sent {
+                    permission: matches!(request, Request::Permission(_)),
                     number,
                     awaited: true,
                 });
@@ -587,6 +598,34 @@ mod tests {
     /// How many answers wait in `requests` for their futures.
     fn untaken(requests: &Requests) -> usize {
         requests.lock().answers.len()
+    }
+
+    #[test]
+    fn a_late_approval_cannot_answer_a_queued_file_or_question() {
+        let requests = Requests::default();
+        let question =
+            |name| FileFuture::new(&requests, Request::Permission(String::from(name)), drop);
+        let mut first = question("first");
+        let mut file = stat(&requests, "/a");
+        let mut last = question("last");
+        assert!(poll(&mut first).is_pending());
+        assert!(poll(&mut file).is_pending());
+        assert!(poll(&mut last).is_pending());
+        assert_eq!(sent(&requests), Some(Request::Permission("first".into())));
+        drop(first);
+        assert_eq!(sent(&requests), None);
+        requests.answered(Ok(file_of(0)));
+        assert!(poll(&mut last).is_pending());
+        assert_eq!(sent(&requests), Some(Request::Stat("/a".into())));
+        requests.answered(Ok(file_of(9)));
+        assert_eq!(
+            poll(&mut file),
+            Poll::Ready(Ok(Stat::new(FileType::File, 9)))
+        );
+        assert_eq!(sent(&requests), Some(Request::Permission("last".into())));
+        assert!(poll(&mut last).is_pending());
+        requests.answered(Err(FileError::new(FileErrorKind::Other, "denied")));
+        assert!(matches!(poll(&mut last), Poll::Ready(Err(_))));
     }
 
     #[test]

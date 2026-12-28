@@ -128,7 +128,7 @@
 //!   call. The Host keeps that waker valid until the Plugin is unloaded,
 //!   so a wake takes no lock here and may come late, from any thread.
 //!   The SDK itself wakes a call in two places: in [`next_step`], and
-//!   when the Host refuses a file request, whose failure no answer would
+//!   when the Host refuses a request, whose failure no answer would
 //!   bring.
 //! - A panic loading, attaching, starting a run, making a Pack or
 //!   observing replay or answering help becomes a refusal. A panic in [`Pack::render`] refuses that
@@ -160,7 +160,9 @@ pub use file::{DirEntry, FileError, FileErrorKind, FileFuture, FileType, Stat};
 pub use lua::{LuaError, LuaKind, LuaPrelude, LuaValue, drop_userdata};
 pub use pack::{BoxFuture, Pack, PackInfo, Preparation, RenderContext, ReplayCall, ReplayOutcome};
 pub use runvil_plugin_sys as sys;
-pub use tool::{Caller, NextStep, ToolCall, ToolError, ToolErrorKind, ToolOutput, next_step};
+pub use tool::{
+    Caller, NextStep, PermissionRequest, ToolCall, ToolError, ToolErrorKind, ToolOutput, next_step,
+};
 pub use tool_info::ToolInfo;
 
 /// A loaded Plugin shared across Hosts and executions.

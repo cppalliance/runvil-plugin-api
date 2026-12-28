@@ -234,17 +234,17 @@
 //!   one right away calls `wake` and then returns [`RV_PENDING`]. Wakes
 //!   do not add up: a wake asks for the next step that begins after it,
 //!   however many wakes come before that step.
-//! - After a step that returns [`RV_PENDING`] and made no file request,
+//! - After a step that returns [`RV_PENDING`] without a request,
 //!   the Host owes the call no step until a wake. So a Plugin wakes the
 //!   call before such a step returns, or has one of its threads wake the
 //!   call later. A call that nothing wakes can stay parked until the Host
 //!   abandons it.
-//! - A step that made a file request waits for its answer by returning
-//!   [`RV_PENDING`], as the section on files says. The answer brings the
+//! - A step that made a file or permission request waits by returning
+//!   [`RV_PENDING`]. The answer brings the
 //!   call's next step, so such a step needs no wake, and a wake does not
 //!   bring that step sooner.
 //! - The Host may also send a step that no wake asked for, but never
-//!   while a file request waits for its answer. A step that finds nothing
+//!   while a request waits for its answer. A step that finds nothing
 //!   new to do returns [`RV_PENDING`] again.
 //! - The Host may abandon a call between two steps, for example when its
 //!   run is canceled. It then sends [`RV_TOOL_CANCEL`] once, with the
@@ -256,7 +256,7 @@
 //!   step returns [`RV_PENDING`], and a thread of the Plugin wakes the
 //!   call when the wait is over.
 //! - Every step is lent the Host's resources as they were when the call
-//!   started: `resources` in its [`RvToolCallArgs`] is the JSON text of
+//!   started: `resources` in its [`RvCall`] is the JSON text of
 //!   an object with one key for each resource the Host provides, such as
 //!   `runvil/web-search`, and `{}` when it provides none. What a resource
 //!   holds is between the Host and the Plugins that read it.
@@ -267,6 +267,29 @@
 //!   calls the reply lists after it start when it has ended. So two
 //!   changes of one reply happen in the order the reply lists them. The
 //!   calls of tools without `changes_files` may run at the same time.
+//!
+//! # Output and permission
+//!
+//! - Both optional functions use the open step's thread and `ctx`. The
+//!   Plugin lends UTF-8 text only for the callback. The Host copies what
+//!   it keeps, returns [`RV_OK`] promptly or [`RV_ERR_MISUSE`] on misuse.
+//! - If `emit` is set, the Plugin can send plain text before `finish`,
+//!   at most [`RV_MAX_TOOL_TEXT`] bytes total per step. The Host can
+//!   discard updates. Only `finish` supplies the result.
+//! - A NULL `request_permission` on the first step skips review for this
+//!   call. Otherwise review stays enabled. The Plugin describes one
+//!   attempt with a JSON object of at most [`RV_MAX_TOOL_JSON`] bytes.
+//!   Exactly three fields are required: `action` (1 to 64 ASCII lowercase
+//!   letters, digits, dots, underscores or hyphens), `target` (nonblank
+//!   string), and `details` (ordered array of two-string arrays, each a
+//!   nonblank label and its value). Use `[]` for empty details. Omit
+//!   secrets. Labels are for display only. Access checks always apply.
+//! - One step may request either one decision or one file operation,
+//!   instead of finishing. Acceptance is not approval. The Host answers
+//!   a permission request on the next step with [`RV_PERMISSION_ALLOW_ONCE`]
+//!   or [`RV_PERMISSION_DENY`] and NULL `answer`. Every other step uses
+//!   [`RV_PERMISSION_NONE`]. Only an explicit allow permits that attempt.
+//!   On reviewer loss deny or cancel. Discard late replies on cancellation.
 //!
 //! # Files
 //!
@@ -411,7 +434,7 @@
 //!   the Plugin expects.
 //! - [`RV_PENDING`] (7) means a tool call is parked: the Host sends its
 //!   next step after the Plugin wakes the call, or when the answer to the
-//!   step's file request is ready. [`RV_PACK_NEW`] and [`RV_PACK_PREPARE`]
+//!   step's request is ready. [`RV_PACK_NEW`] and [`RV_PACK_PREPARE`]
 //!   also use this status for unfinished catalog preparation.
 //! - [`RV_ERR_FILE`] (8) means a file operation failed. No function
 //!   returns it: it is the `status` of an [`RvFileAnswer`], whose `error`
@@ -479,7 +502,7 @@ pub const RV_ERR_REFUSED: RvStatus = 5;
 /// version, or a struct is shorter than it expects.
 pub const RV_ERR_UNSUPPORTED: RvStatus = 6;
 /// The tool call is parked. The Host sends its next step after the
-/// Plugin wakes the call, or, when the step made a file request, when
+/// Plugin wakes the call, or, when the step made a request, when
 /// the answer is ready. A wake during the step counts, so a step that
 /// wants the next one right away calls `wake` and then returns this. A
 /// step may also come that no wake asked for, but never while a file
@@ -629,7 +652,14 @@ pub const RV_OPAQUE: RvKind = 10;
 /// The contract's major version, which [`RvHost`] reports.
 pub const RV_API_MAJOR: u32 = 0;
 /// The contract's minor version, which [`RvHost`] reports.
-pub const RV_API_MINOR: u32 = 15;
+pub const RV_API_MINOR: u32 = 16;
+
+/// This step does not answer a permission request.
+pub const RV_PERMISSION_NONE: u32 = 0;
+/// The Host approved the requested attempt under its existing policy.
+pub const RV_PERMISSION_ALLOW_ONCE: u32 = 1;
+/// The Host refused the requested attempt.
+pub const RV_PERMISSION_DENY: u32 = 2;
 
 /// The most bytes in a name segment, a version, or a wire name.
 pub const RV_MAX_NAME: usize = 64;
@@ -1097,6 +1127,12 @@ pub struct RvToolCallArgs {
     /// [`RvPackRenderArgs`] holds, or empty when none is named, as when
     /// `caller` is [`RV_CALLER_SCRIPT`]. Valid for the step.
     pub model: RvStr,
+    /// Optional plain text preview, valid only during this step.
+    pub emit: Option<unsafe extern "C" fn(ctx: *mut c_void, text: RvStr) -> RvStatus>,
+    /// Optional review of one attempt, valid only during this step.
+    pub request_permission: Option<unsafe extern "C" fn(ctx: *mut c_void, json: RvStr) -> RvStatus>,
+    /// Decision for the preceding request, otherwise [`RV_PERMISSION_NONE`].
+    pub permission_answer: u32,
 }
 
 /// One Lua value. Scalars (`nil`, booleans, integers, floats, `json.null`,
@@ -1799,7 +1835,7 @@ mod tests {
     #[test]
     #[cfg(target_pointer_width = "64")]
     fn the_tool_call_arguments_keep_their_layout() {
-        assert_eq!(size_of::<RvToolCallArgs>(), 216);
+        assert_eq!(size_of::<RvToolCallArgs>(), 240);
         assert_eq!(offset_of!(RvToolCallArgs, size), 0);
         assert_eq!(offset_of!(RvToolCallArgs, caller), 4);
         assert_eq!(offset_of!(RvToolCallArgs, ctx), 8);
@@ -1821,6 +1857,9 @@ mod tests {
         assert_eq!(offset_of!(RvToolCallArgs, section), 168);
         assert_eq!(offset_of!(RvToolCallArgs, entry), 184);
         assert_eq!(offset_of!(RvToolCallArgs, model), 200);
+        assert_eq!(offset_of!(RvToolCallArgs, emit), 216);
+        assert_eq!(offset_of!(RvToolCallArgs, request_permission), 224);
+        assert_eq!(offset_of!(RvToolCallArgs, permission_answer), 232);
     }
 
     #[test]

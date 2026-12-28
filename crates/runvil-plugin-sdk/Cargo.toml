@@ -1,6 +1,6 @@
 [package]
 name = "runvil-plugin-sdk"
-version = "0.15.0"
+version = "0.16.0"
 description = "Write a runvil Plugin in safe Rust, over runvil-plugin-sys"
 edition.workspace = true
 # The floor a Plugin author's toolchain needs; CI's msrv job builds it.
@@ -18,6 +18,10 @@ serde_json.workspace = true
 # `testing`, a fake Host for a Plugin crate's own tests; Plugin crates
 # enable it from `[dev-dependencies]` only.
 test-support = []
+
+[[example]]
+name = "review"
+required-features = ["test-support"]
 
 [lints]
 workspace = true

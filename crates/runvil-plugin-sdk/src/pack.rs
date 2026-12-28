@@ -195,7 +195,7 @@ pub trait Pack: Send + Sync + 'static {
     /// the future may wait on a waker like any Rust future: on a timer, a
     /// channel, or a task on a runtime the Plugin owns, each of which
     /// wakes it from a thread of the Plugin. A future that returns
-    /// `Pending` without arranging a wake, and without a file request,
+    /// `Pending` without arranging a wake, and without a file or permission request,
     /// parks for good.
     ///
     /// A step that works for long, or blocks, stalls its run, and the

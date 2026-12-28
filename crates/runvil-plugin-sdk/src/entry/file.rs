@@ -1,4 +1,4 @@
-//! The file requests of a tool call at the C boundary. [`receive`] copies
+//! File and permission requests at the C boundary. [`receive`] copies
 //! the answer a step carries into the call's `Requests`, before the
 //! future that waits for it runs, because the answer is the Host's only
 //! for that step. [`send`] hands the oldest request waiting there to the
@@ -8,7 +8,8 @@ use std::mem::size_of;
 use std::slice;
 
 use runvil_plugin_sys::{
-    RV_ERR_FILE, RV_OK, RvBytes, RvFileAnswer, RvStat, RvStatus, RvStr, RvToolCallArgs,
+    RV_ERR_FILE, RV_OK, RV_PERMISSION_ALLOW_ONCE, RV_PERMISSION_DENY, RvBytes, RvFileAnswer,
+    RvStat, RvStatus, RvStr, RvToolCallArgs,
 };
 
 use super::rv_str;
@@ -26,6 +27,26 @@ use crate::{DirEntry, FileError, FileErrorKind, FileType, Stat};
 /// contract and stays valid, with what it points to, for this call.
 pub(super) unsafe fn receive(requests: &Requests, args: &RvToolCallArgs) {
     if !requests.is_sent() {
+        return;
+    }
+    if requests.awaits_permission() {
+        // An approval, like a successful write, returns only success.
+        requests.answered(match args.permission_answer {
+            RV_PERMISSION_ALLOW_ONCE
+                if args.answer.is_null() && args.request_permission.is_some() =>
+            {
+                Ok(Answer {
+                    stat: Stat::new(FileType::Other, 0),
+                    entries: Vec::new(),
+                    bytes: Vec::new(),
+                })
+            }
+            RV_PERMISSION_DENY => Err(FileError::new(FileErrorKind::Other, "permission denied")),
+            _ => Err(FileError::new(
+                FileErrorKind::Other,
+                "the Host did not supply a valid permission decision",
+            )),
+        });
         return;
     }
     // SAFETY: the caller vouches for `answer`.
@@ -117,6 +138,10 @@ pub(super) unsafe fn send(requests: &Requests, args: &RvToolCallArgs) -> bool {
         // SAFETY: the caller passes the open step's arguments.
         match unsafe { hand_over(args, request) } {
             RV_OK => Ok(()),
+            _ if matches!(request, Request::Permission(_)) => Err(FileError::new(
+                FileErrorKind::Other,
+                "the Host refused the permission request",
+            )),
             status => Err(FileError::new(
                 FileErrorKind::Other,
                 format!("the Host answered the file function with status {status}"),
@@ -136,6 +161,10 @@ unsafe fn hand_over(args: &RvToolCallArgs, request: &Request) -> RvStatus {
     // and the bytes outlive the call that hands them over.
     unsafe {
         match request {
+            Request::Permission(json) => match args.request_permission {
+                Some(ask) => ask(ctx, rv_str(json)),
+                None => runvil_plugin_sys::RV_ERR_MISUSE,
+            },
             Request::Stat(path) => (args.file_stat)(ctx, rv_str(path)),
             Request::List(path) => (args.file_list)(ctx, rv_str(path)),
             Request::Read { path, offset, len } => {
@@ -750,6 +779,9 @@ mod tests {
             section: rv_str("Test"),
             entry: rv_str("0.0"),
             model: rv_str(""),
+            emit: None,
+            request_permission: None,
+            permission_answer: runvil_plugin_sys::RV_PERMISSION_NONE,
         }
     }
 

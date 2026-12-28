@@ -45,6 +45,9 @@ fn take(ctx: *mut c_void, read: impl FnOnce() -> Result<Request, &'static str>) 
         if session.request.is_some() {
             return Err(SECOND_REQUEST);
         }
+        if session.permission.is_some() {
+            return Err("a step made a file request after a permission request");
+        }
         session.request = Some(read()?);
         Ok(RV_OK)
     })
@@ -201,6 +204,7 @@ impl Answer {
     pub(super) fn to(request: &Request, files: &Files) -> Answer {
         let done = |outcome: Result<(), FileError>| outcome.map(|()| Answer::empty());
         let found = match request {
+            Request::Permission(_) => unreachable!("permission requests go to the reviewer"),
             Request::Stat(path) => files.stat(path).map(Answer::of_stat),
             Request::List(path) => files.list(path).map(Answer::of_entries),
             Request::Read { path, offset, len } => {

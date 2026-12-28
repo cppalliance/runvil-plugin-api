@@ -35,7 +35,7 @@
 //!
 //! A step that returns `RV_PENDING` parks its call, as it does in the
 //! Harness. [`PackRun::call`] sends the next step once the Plugin has
-//! woken the call, or at once when the step made a file request, and
+//! woken the call, or at once when the step made a file or permission request, and
 //! [`Call::wait`] is that wait for a test that sends each step itself. A
 //! call that nothing wakes fails its test after 60 seconds, with a
 //! sentence that says so, and does not hang it.
@@ -96,9 +96,10 @@ use std::{mem, ptr};
 
 use runvil_plugin_sys::{
     PluginEntry, RV_API_MAJOR, RV_API_MINOR, RV_CALLER_MODEL, RV_CALLER_SCRIPT, RV_ERR_UNSUPPORTED,
-    RV_OK, RV_PACK_DELETE, RV_PACK_HELP, RV_PACK_NEW, RV_PENDING, RV_PLUGIN_LOAD, RV_PLUGIN_UNLOAD,
-    RV_TOOL_CALL, RV_TOOL_CANCEL, RvCall, RvHost, RvLoadArgs, RvPackHelpArgs, RvPackNewArgs,
-    RvStatus, RvToolCallArgs,
+    RV_OK, RV_PACK_DELETE, RV_PACK_HELP, RV_PACK_NEW, RV_PENDING, RV_PERMISSION_ALLOW_ONCE,
+    RV_PERMISSION_DENY, RV_PERMISSION_NONE, RV_PLUGIN_LOAD, RV_PLUGIN_UNLOAD, RV_TOOL_CALL,
+    RV_TOOL_CANCEL, RvCall, RvHost, RvLoadArgs, RvPackHelpArgs, RvPackNewArgs, RvStatus,
+    RvToolCallArgs,
 };
 
 pub use self::scope::{Attachment, Run};
@@ -107,7 +108,31 @@ pub use self::tree::Files;
 use self::wake::WakerCell;
 use crate::entry::{rv_str, size_field};
 use crate::tool::Resources;
-use crate::{Caller, Plugin, ToolError, ToolInfo, ToolOutput, entry};
+use crate::{Caller, PermissionRequest, Plugin, ToolError, ToolInfo, ToolOutput, entry};
+
+/// The fake Host's response to one review.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Decision {
+    /// Proceed under the existing access policy.
+    AllowOnce,
+    /// Stop before attempting the operation.
+    Deny,
+}
+
+type Reviewer = dyn Fn(&PermissionRequest) -> Decision + Send + Sync;
+type Output = dyn Fn(&str) + Send + Sync;
+
+#[derive(Default)]
+struct Callbacks {
+    approval: Option<Box<Reviewer>>,
+    output: Option<Box<Output>>,
+}
+
+impl std::fmt::Debug for Callbacks {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Callbacks").finish_non_exhaustive()
+    }
+}
 
 /// How a tool call ended: its output, or its failure.
 pub type ToolResult = Result<ToolOutput, ToolError>;
@@ -594,6 +619,8 @@ impl PackRun<'_> {
             pending: false,
             ended: false,
             answer: None,
+            callbacks: Callbacks::default(),
+            decision: None,
             waker: self.run.loaded().new_waker(),
         }
     }
@@ -638,6 +665,8 @@ pub struct Call<'a> {
     /// The answer to the file request the last step made, which the next
     /// step is lent.
     answer: Option<file::Answer>,
+    callbacks: Callbacks,
+    decision: Option<Decision>,
     /// What the call's waker points at: whether the Plugin has woken the
     /// call since its last step began. The [`Loaded`] Plugin keeps it
     /// too, until the Plugin is unloaded.
@@ -645,6 +674,32 @@ pub struct Call<'a> {
 }
 
 impl Call<'_> {
+    /// Review each question after the step returns. The next step gets
+    /// the decision. By default the Plugin skips review.
+    ///
+    /// # Panics
+    /// Panics if the call has already started.
+    #[must_use]
+    pub fn with_approval(
+        mut self,
+        review: impl Fn(&PermissionRequest) -> Decision + Send + Sync + 'static,
+    ) -> Self {
+        self.assert_unstarted();
+        self.callbacks.approval = Some(Box::new(review));
+        self
+    }
+
+    /// Receive each step's combined preview, including the last step.
+    ///
+    /// # Panics
+    /// Panics if the call has already started.
+    #[must_use]
+    pub fn with_output(mut self, output: impl Fn(&str) + Send + Sync + 'static) -> Self {
+        self.assert_unstarted();
+        self.callbacks.output = Some(Box::new(output));
+        self
+    }
+
     /// Sets who asked for the call, in place of [`Caller::Model`].
     ///
     /// # Panics
@@ -808,6 +863,17 @@ impl Call<'_> {
                 section: rv_str(&self.section),
                 entry: rv_str(&self.entry),
                 model: rv_str(&self.model),
+                emit: self.callbacks.output.as_ref().map(|_| call::emit as _),
+                request_permission: self
+                    .callbacks
+                    .approval
+                    .as_ref()
+                    .map(|_| call::request_permission as _),
+                permission_answer: match self.decision.take() {
+                    None => RV_PERMISSION_NONE,
+                    Some(Decision::AllowOnce) => RV_PERMISSION_ALLOW_ONCE,
+                    Some(Decision::Deny) => RV_PERMISSION_DENY,
+                },
             };
             call.args = (&raw const args).cast();
             // SAFETY: `load_entry`'s caller guaranteed `entry` follows the
@@ -817,12 +883,32 @@ impl Call<'_> {
         });
         self.state = call.tool_call;
         self.pending = status == RV_PENDING;
-        let request = session.request.take();
         let outcome = call::judge(status, &mut session);
-        if matches!(outcome, Ok(None)) {
-            self.answer = request.map(|request| file::Answer::to(&request, &self.pack.files));
-        } else {
+        if !matches!(outcome, Ok(None)) {
             self.end();
+        }
+        // Invoke test code only after leaving the C boundary.
+        if let Some(output) = self
+            .callbacks
+            .output
+            .as_ref()
+            .filter(|_| !session.output.is_empty())
+        {
+            output(&session.output);
+        }
+        if matches!(outcome, Ok(None)) {
+            self.answer = session
+                .request
+                .as_ref()
+                .map(|request| file::Answer::to(request, &self.pack.files));
+            if let Some(request) = session.permission {
+                self.decision = Some(
+                    self.callbacks
+                        .approval
+                        .as_ref()
+                        .map_or(Decision::Deny, |review| review(&request)),
+                );
+            }
         }
         outcome
     }
@@ -832,8 +918,7 @@ impl Call<'_> {
     ///
     /// - No step was sent yet. A call's first step is due as soon as the
     ///   call starts, as [`Call::step`] sends it without a wake.
-    /// - The last step made a file request. The fake Host has performed
-    ///   it, so the answer is ready.
+    /// - The last step made a file or permission request. Its answer is ready.
     /// - The Plugin has woken the call since its last step began.
     ///
     /// Otherwise the call is parked, and this blocks until the Plugin
@@ -854,7 +939,7 @@ impl Call<'_> {
         assert!(!self.ended, "the call has ended and waits for no step");
         // A call that has not ended and is not pending was sent no step
         // yet, and an answer is here only after a step made a request.
-        if !self.pending || self.answer.is_some() {
+        if !self.pending || self.answer.is_some() || self.decision.is_some() {
             return;
         }
         assert!(
