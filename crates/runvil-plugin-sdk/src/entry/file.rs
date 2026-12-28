@@ -249,11 +249,11 @@ mod tests {
         const VERSION: &'static str = "1";
         const PACKS: &'static [PackInfo] = &[PackInfo::new("acme/reader")];
 
-        fn load() -> Result<Reader, Refusal> {
+        fn load(_resources: &str) -> Result<Reader, Refusal> {
             Ok(Reader)
         }
 
-        fn new_pack(&self, _pack: &str) -> Result<Box<dyn Pack>, Refusal> {
+        fn new_pack(&self, _pack: &str, _resources: &str) -> Result<Box<dyn Pack>, Refusal> {
             Ok(Box::new(Tools))
         }
     }
@@ -739,7 +739,10 @@ mod tests {
             file_remove: unused_flag,
             file_rename: unused_pair,
             file_copy: unused_pair,
-            resources: rv_str("{}"),
+            reserved_resources: RvStr {
+                ptr: ptr::null(),
+                len: 0,
+            },
             waker: RvWaker {
                 ctx: ptr::null_mut(),
                 wake: unused_wake,

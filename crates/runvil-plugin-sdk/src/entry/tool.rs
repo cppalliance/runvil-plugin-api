@@ -175,6 +175,10 @@ pub(super) unsafe fn step(call: *mut RvCall) -> RvStatus {
             return status;
         }
     };
+    if !super::is_zero_str(args.reserved_resources) {
+        contain(move || drop(open));
+        return RV_ERR_MISUSE;
+    }
     let mut open = match open {
         Some(open) => open,
         // SAFETY: the caller vouches for `pack_run` and for `args`.
@@ -236,12 +240,14 @@ unsafe fn start(call: *mut RvCall, args: &RvToolCallArgs) -> Result<Box<Call>, R
         RV_CALLER_SCRIPT => Caller::Script,
         _ => return Err(RV_ERR_MISUSE),
     };
-    // SAFETY: the Host keeps the six strings valid for the step.
+    // SAFETY: the Host keeps `call->resources` valid for this step.
+    let resources = unsafe { super::read_resources(call) };
+    // SAFETY: the Host keeps the five strings in `args` valid for the step.
     let texts = unsafe {
         (
             read_str(args.tool),
             read_str(args.arguments),
-            read_str(args.resources),
+            resources.ok(),
             read_str(args.section),
             read_str(args.entry),
             read_str(args.model),
@@ -370,11 +376,11 @@ mod tests {
         const VERSION: &'static str = "1";
         const PACKS: &'static [PackInfo] = &[PackInfo::new("acme/tools")];
 
-        fn load() -> Result<Tools, Refusal> {
+        fn load(_resources: &str) -> Result<Tools, Refusal> {
             Ok(Tools)
         }
 
-        fn new_pack(&self, _pack: &str) -> Result<Box<dyn Pack>, Refusal> {
+        fn new_pack(&self, _pack: &str, _resources: &str) -> Result<Box<dyn Pack>, Refusal> {
             Ok(Box::new(Instance {
                 greeting: "hello".to_owned(),
             }))
@@ -829,10 +835,10 @@ mod tests {
     unsafe extern "C" fn garbled(call: *mut RvCall) -> RvStatus {
         // SAFETY: the fake Host made `call`.
         unsafe {
-            replace_step_args(call, |args| RvToolCallArgs {
-                resources: non_utf8_str(),
-                ..args
-            })
+            if (*call).verb == runvil_plugin_sys::RV_TOOL_CALL {
+                (*call).resources = non_utf8_str();
+            }
+            entry::<Tools>(call)
         }
     }
 
@@ -841,6 +847,23 @@ mod tests {
         // SAFETY: `garbled` follows the contract apart from the text this
         // test checks, and never unwinds.
         let loaded = unsafe { testing::load_entry(garbled) }.unwrap();
+        let pack = loaded.new_pack("acme/tools").unwrap();
+        assert_eq!(pack.call("echo", "{}"), Err(Failure::Status(RV_ERR_MISUSE)));
+    }
+
+    #[test]
+    fn non_zero_reserved_resources_is_a_misuse() {
+        unsafe extern "C" fn dirty(call: *mut RvCall) -> RvStatus {
+            // SAFETY: the fake Host made `call`.
+            unsafe {
+                replace_step_args(call, |args| RvToolCallArgs {
+                    reserved_resources: rv_str("stale"),
+                    ..args
+                })
+            }
+        }
+        // SAFETY: `dirty` follows the contract apart from the reserved slot.
+        let loaded = unsafe { testing::load_entry(dirty) }.unwrap();
         let pack = loaded.new_pack("acme/tools").unwrap();
         assert_eq!(pack.call("echo", "{}"), Err(Failure::Status(RV_ERR_MISUSE)));
     }
@@ -948,6 +971,7 @@ mod tests {
             pack_run: ptr::null_mut(),
             args: ptr::null(),
             tool_call: ptr::null_mut(),
+            resources: rv_str("{}"),
         };
         // SAFETY: the entry point checks `args` before reading through it.
         assert_eq!(unsafe { entry::<Tools>(&raw mut call) }, RV_ERR_MISUSE);

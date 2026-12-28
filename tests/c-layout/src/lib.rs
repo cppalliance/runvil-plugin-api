@@ -56,6 +56,8 @@ mod tests {
         fn runvil_plugin(call: *mut RvCall) -> RvStatus;
         /// `sizeof(RvCall)` as C++ sees it.
         safe fn rv_cpp_size_of_call() -> usize;
+        /// `offsetof(RvCall, resources)` as C++ sees it.
+        safe fn rv_cpp_offset_of_call_resources() -> usize;
         safe fn rv_cpp_size_of_attach_args() -> usize;
         safe fn rv_cpp_size_of_run_begin_args() -> usize;
         /// sizeof(RvPackRenderArgs) as C++ sees it.
@@ -210,13 +212,13 @@ mod tests {
             offset!(RvLoadArgs, refuse),
             offset!(RvLoadArgs, describe_plugin),
             offset!(RvLoadArgs, insert_pack),
-            offset!(RvLoadArgs, credentials),
+            offset!(RvLoadArgs, reserved_credentials),
             size!(RvAttachArgs),
             offset!(RvAttachArgs, size),
             offset!(RvAttachArgs, reserved),
             offset!(RvAttachArgs, ctx),
             offset!(RvAttachArgs, refuse),
-            offset!(RvAttachArgs, settings),
+            offset!(RvAttachArgs, reserved_settings),
             size!(RvRunBeginArgs),
             offset!(RvRunBeginArgs, size),
             offset!(RvRunBeginArgs, reserved),
@@ -274,7 +276,7 @@ mod tests {
             offset!(RvToolCallArgs, file_remove),
             offset!(RvToolCallArgs, file_rename),
             offset!(RvToolCallArgs, file_copy),
-            offset!(RvToolCallArgs, resources),
+            offset!(RvToolCallArgs, reserved_resources),
             offset!(RvToolCallArgs, waker),
             offset!(RvToolCallArgs, section),
             offset!(RvToolCallArgs, entry),
@@ -381,6 +383,7 @@ mod tests {
             offset!(RvCall, tool_call),
             offset!(RvCall, plugin_host),
             offset!(RvCall, plugin_run),
+            offset!(RvCall, resources),
         ]
     }
 
@@ -507,6 +510,10 @@ mod tests {
     #[test]
     fn cpp_sees_the_same_call_and_reaches_the_c_entry_point() {
         assert_eq!(rv_cpp_size_of_call(), size_of::<RvCall>());
+        assert_eq!(
+            rv_cpp_offset_of_call_resources(),
+            offset_of!(RvCall, resources)
+        );
         assert_eq!(rv_cpp_size_of_attach_args(), size_of::<RvAttachArgs>());
         assert_eq!(rv_cpp_size_of_run_begin_args(), size_of::<RvRunBeginArgs>());
         assert_eq!(rv_cpp_size_of_lua(), size_of::<RvLua>());

@@ -46,12 +46,12 @@ impl Plugin for Shared {
         PackInfo::new("acme/two"),
     ];
 
-    fn load() -> Result<Self, Refusal> {
+    fn load(_resources: &str) -> Result<Self, Refusal> {
         record("load");
         Ok(Self)
     }
 
-    fn attach_host(&self) -> Result<Option<Box<dyn PluginHost>>, Refusal> {
+    fn attach_host(&self, _resources: &str) -> Result<Option<Box<dyn PluginHost>>, Refusal> {
         match FAIL.get() {
             "attach" => Err(Refusal::new("attachment refused")),
             "panic attach" => panic!("attach failed"),
@@ -69,7 +69,7 @@ impl Plugin for Shared {
 }
 
 impl PluginHost for Attached {
-    fn begin_run(&self) -> Result<Box<dyn PluginRun>, Refusal> {
+    fn begin_run(&self, _resources: &str) -> Result<Box<dyn PluginRun>, Refusal> {
         match FAIL.get() {
             "begin" => Err(Refusal::new("run refused")),
             "panic begin" => panic!("begin failed"),
@@ -79,7 +79,7 @@ impl PluginHost for Attached {
 }
 
 impl PluginRun for Execution {
-    fn new_pack(&self, pack: &str) -> Result<Box<dyn Pack>, Refusal> {
+    fn new_pack(&self, pack: &str, _resources: &str) -> Result<Box<dyn Pack>, Refusal> {
         match FAIL.get() {
             "pack" => Err(Refusal::new("Pack refused")),
             "panic pack" => panic!("factory failed"),

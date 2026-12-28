@@ -207,6 +207,23 @@ unsafe fn read_str<'a>(s: RvStr) -> Option<&'a str> {
     std::str::from_utf8(bytes).ok()
 }
 
+/// Whether a retired reserved `RvStr` slot is zeroed (`ptr = NULL, len = 0`).
+pub(super) const fn is_zero_str(s: RvStr) -> bool {
+    s.ptr.is_null() && s.len == 0
+}
+
+/// Reads `call->resources` as UTF-8 JSON object text, defaulting empty
+/// `RvStr` to `"{}"` and rejecting invalid UTF-8 or non-null length pairs.
+///
+/// # Safety
+/// `call` points to a whole `RvCall` whose `resources` stays valid for `'a`.
+pub(super) unsafe fn read_resources<'a>(call: *mut RvCall) -> Result<&'a str, RvStatus> {
+    // SAFETY: the caller guarantees `call` points to a whole `RvCall` with
+    // a readable `resources` string.
+    let raw = unsafe { read_str((*call).resources) }.ok_or(RV_ERR_MISUSE)?;
+    Ok(if raw.is_empty() { "{}" } else { raw })
+}
+
 /// Declines the open call through the Host's `refuse`, which returns
 /// `RV_ERR_REFUSED`.
 ///
@@ -284,7 +301,7 @@ mod tests {
         const NAME: &'static str = "inert";
         const VERSION: &'static str = "1";
 
-        fn load() -> Result<Inert, Refusal> {
+        fn load(_resources: &str) -> Result<Inert, Refusal> {
             Ok(Inert)
         }
     }
@@ -300,6 +317,7 @@ mod tests {
             tool_call: ptr::null_mut(),
             plugin_host: ptr::null_mut(),
             plugin_run: ptr::null_mut(),
+            resources: crate::entry::rv_str("{}"),
         }
     }
 

@@ -126,11 +126,11 @@ mod tests {
             PackInfo::new("example/missing"),
         ];
 
-        fn load() -> Result<Self, Refusal> {
+        fn load(_resources: &str) -> Result<Self, Refusal> {
             Ok(Self)
         }
 
-        fn new_pack(&self, name: &str) -> Result<Box<dyn Pack>, Refusal> {
+        fn new_pack(&self, name: &str, _resources: &str) -> Result<Box<dyn Pack>, Refusal> {
             if name == "example/missing" {
                 return Ok(Box::new(Self));
             }

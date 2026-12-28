@@ -55,15 +55,25 @@ pub(super) unsafe fn new<P: Plugin>(call: *mut RvCall) -> RvStatus {
     if args.reserved != 0 || request_kind.len() > 16 * 1024 * 1024 {
         return RV_ERR_MISUSE;
     }
-    let Ok(request_kind) = serde_json::from_str(request_kind) else {
+    let Ok(request_kind) = serde_json::from_str::<crate::Preparation>(request_kind) else {
         return RV_ERR_MISUSE;
+    };
+    // SAFETY: the Host lends `call->resources` for this call.
+    let resources = match unsafe { super::read_resources(call) } {
+        Ok(resources) => resources,
+        Err(status) => return status,
+    };
+    let effective = if matches!(request_kind, crate::Preparation::Restore { .. }) {
+        "{}"
+    } else {
+        resources
     };
     let made = panic::catch_unwind(AssertUnwindSafe(|| {
         let pack = match run {
-            Some(run) => run.0.new_pack(name)?,
-            None => plugin.new_pack(name)?,
+            Some(run) => run.0.new_pack(name, effective)?,
+            None => plugin.new_pack(name, effective)?,
         };
-        let pending = pack.prepare(request_kind);
+        let pending = pack.prepare(request_kind, effective);
         let tools = if pending.is_none() {
             pack.tools()
         } else {
@@ -219,7 +229,12 @@ pub(super) unsafe fn render(call: *mut RvCall) -> RvStatus {
         Ok(offered) => offered,
         Err(status) => return status,
     };
-    let cx = RenderContext::new(entry, model);
+    // SAFETY: the Host lends `call->resources` for this call.
+    let resources = match unsafe { super::read_resources(call) } {
+        Ok(resources) => resources,
+        Err(status) => return status,
+    };
+    let cx = RenderContext::new(entry, model).with_resources(resources);
     let rendered = panic::catch_unwind(AssertUnwindSafe(|| pack.render(&cx, offered)));
     let tools = match rendered {
         Ok(Ok(tools)) => tools,
@@ -486,11 +501,11 @@ mod tests {
             PackInfo::new("acme/bad-tool"),
         ];
 
-        fn load() -> Result<Maker, Refusal> {
+        fn load(_resources: &str) -> Result<Maker, Refusal> {
             Ok(Maker)
         }
 
-        fn new_pack(&self, pack: &str) -> Result<Box<dyn Pack>, Refusal> {
+        fn new_pack(&self, pack: &str, _resources: &str) -> Result<Box<dyn Pack>, Refusal> {
             match pack {
                 "acme/one" => {
                     COUNTED_LIVE.fetch_add(1, Ordering::SeqCst);
@@ -553,7 +568,7 @@ mod tests {
         const VERSION: &'static str = "1";
         const PACKS: &'static [PackInfo] = &[PackInfo::new("acme/one")];
 
-        fn load() -> Result<NoMaker, Refusal> {
+        fn load(_resources: &str) -> Result<NoMaker, Refusal> {
             Ok(NoMaker)
         }
     }
@@ -782,6 +797,7 @@ mod tests {
             pack_run: pack_run.cast(),
             args: (&raw const args).cast(),
             tool_call: ptr::null_mut(),
+            resources: rv_str("{}"),
         };
         // SAFETY: the call, the arguments, the tools, and the recorder
         // follow the contract and outlive the call; `Maker` is never read.
@@ -941,6 +957,7 @@ mod tests {
             pack_run: ptr::null_mut(),
             args: ptr::null(),
             tool_call: ptr::null_mut(),
+            resources: rv_str("{}"),
         };
         // SAFETY: the entry point checks the instance pointer first.
         assert_eq!(unsafe { entry::<Maker>(&raw mut call) }, RV_ERR_MISUSE);
@@ -968,6 +985,7 @@ mod tests {
                 pack_run: ptr::null_mut(),
                 args: ptr::null(),
                 tool_call: ptr::null_mut(),
+                resources: rv_str("{}"),
             };
             // SAFETY: the entry point checks the instance pointer each
             // verb needs before it reads anything else.
@@ -1316,6 +1334,7 @@ mod tests {
                 pack_run: pack_run.cast(),
                 args: (&raw const args).cast(),
                 tool_call: ptr::null_mut(),
+                resources: rv_str("{}"),
             };
             // SAFETY: the call and arguments follow the contract.
             let status = unsafe { entry::<Maker>(&raw mut call) };
@@ -1353,7 +1372,7 @@ mod tests {
             PackInfo::new("acme/panics"),
         ];
 
-        fn load() -> Result<Documented, Refusal> {
+        fn load(_resources: &str) -> Result<Documented, Refusal> {
             Ok(Documented)
         }
 
@@ -1434,6 +1453,7 @@ mod tests {
             pack_run: ptr::null_mut(),
             args: ptr::null(),
             tool_call: ptr::null_mut(),
+            resources: rv_str("{}"),
         };
         // SAFETY: `entry` checks `call->plugin` first.
         assert_eq!(unsafe { entry::<Documented>(&raw mut call) }, RV_ERR_MISUSE);

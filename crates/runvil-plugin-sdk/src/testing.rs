@@ -141,18 +141,21 @@ pub unsafe fn load_entry(entry: PluginEntry) -> Result<Loaded, Failure> {
     unsafe { load_configured(entry, "{}") }
 }
 
-/// Load using the same credential document as a production Host.
+/// Load using the same startup resources as a production Host.
 /// # Errors
 /// Returns the load refusal or protocol failure.
-pub fn load_with<P: Plugin>(credentials: &str) -> Result<Loaded, Failure> {
+pub fn load_with<P: Plugin>(resources: &str) -> Result<Loaded, Failure> {
     // SAFETY: the SDK supplies a conforming entry.
-    unsafe { load_configured(entry::<P>, credentials) }
+    unsafe { load_configured(entry::<P>, resources) }
 }
 
 /// # Safety
 /// The entry follows the contract and cannot unwind.
-unsafe fn load_configured(entry: PluginEntry, credentials: &str) -> Result<Loaded, Failure> {
-    let mut call = new_call(RV_PLUGIN_LOAD, ptr::null_mut());
+unsafe fn load_configured(entry: PluginEntry, resources: &str) -> Result<Loaded, Failure> {
+    let mut call = RvCall {
+        resources: rv_str(resources),
+        ..new_call(RV_PLUGIN_LOAD, ptr::null_mut())
+    };
     let (status, mut session) = session::open(Verb::Load, |ctx| {
         let args = RvLoadArgs {
             size: size_field::<RvLoadArgs>(),
@@ -161,7 +164,10 @@ unsafe fn load_configured(entry: PluginEntry, credentials: &str) -> Result<Loade
             refuse: load::refuse,
             describe_plugin: load::describe_plugin,
             insert_pack: load::insert_pack,
-            credentials: rv_str(credentials),
+            reserved_credentials: runvil_plugin_sys::RvStr {
+                ptr: ptr::null(),
+                len: 0,
+            },
         };
         call.args = (&raw const args).cast();
         // SAFETY: the caller guarantees `entry` follows the contract, and
@@ -248,6 +254,22 @@ impl<'a> Run<'a> {
     /// # Panics
     /// Panics when the Plugin inserted no Pack named `pack`.
     pub fn new_pack(self: &Rc<Self>, pack: &str) -> Result<PackRun<'a>, Failure> {
+        self.new_pack_with(pack, "{}")
+    }
+
+    /// Makes one instance of `pack` in this execution with `resources` lent
+    /// to creation and every preparation poll.
+    ///
+    /// # Errors
+    /// Returns the Plugin's refusal, misuse or unexpected status.
+    ///
+    /// # Panics
+    /// Panics when the Plugin inserted no Pack named `pack`.
+    pub fn new_pack_with(
+        self: &Rc<Self>,
+        pack: &str,
+        resources: &str,
+    ) -> Result<PackRun<'a>, Failure> {
         assert!(
             self.loaded()
                 .packs
@@ -255,7 +277,10 @@ impl<'a> Run<'a> {
                 .any(|inserted| inserted.name == pack),
             "the Plugin inserted no Pack named {pack}"
         );
-        let mut call = self.new_call(RV_PACK_NEW);
+        let mut call = RvCall {
+            resources: rv_str(resources),
+            ..self.new_call(RV_PACK_NEW)
+        };
         let waker = Arc::new(WakerCell::default());
         let mut session = loop {
             waker.clear();
@@ -300,6 +325,7 @@ impl<'a> Run<'a> {
                 if preparing || (pending && !call.pack_run.is_null()) {
                     call.verb = RV_PACK_DELETE;
                     call.args = ptr::null();
+                    call.resources = rv_str("{}");
                     // SAFETY: creation transferred this Pack to the test driver.
                     unsafe { (self.loaded().entry)(&raw mut call) };
                 }
@@ -742,6 +768,7 @@ impl Call<'_> {
         );
         let mut call = RvCall {
             tool_call: self.state,
+            resources: rv_str(self.pack.resources.text()),
             ..self.pack.new_call(RV_TOOL_CALL)
         };
         // The answer and what it points to stay valid until this
@@ -773,7 +800,10 @@ impl Call<'_> {
                 file_remove: file::file_remove,
                 file_rename: file::file_rename,
                 file_copy: file::file_copy,
-                resources: rv_str(self.pack.resources.text()),
+                reserved_resources: runvil_plugin_sys::RvStr {
+                    ptr: ptr::null(),
+                    len: 0,
+                },
                 waker: WakerCell::waker(&self.waker),
                 section: rv_str(&self.section),
                 entry: rv_str(&self.entry),
@@ -908,5 +938,6 @@ fn new_call(verb: u32, plugin: *mut c_void) -> RvCall {
         tool_call: ptr::null_mut(),
         plugin_host: ptr::null_mut(),
         plugin_run: ptr::null_mut(),
+        resources: rv_str("{}"),
     }
 }

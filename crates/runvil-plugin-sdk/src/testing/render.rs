@@ -113,7 +113,10 @@ impl PackRun<'_> {
                 json: rv_str(json),
             })
             .collect();
-        let mut call = self.new_call(RV_PACK_RENDER);
+        let mut call = runvil_plugin_sys::RvCall {
+            resources: rv_str(self.resources.text()),
+            ..self.new_call(RV_PACK_RENDER)
+        };
         let (status, mut session) = session::open(Verb::PackRender, |ctx| {
             let args = RvPackRenderArgs {
                 size: size_field::<RvPackRenderArgs>(),
@@ -278,11 +281,11 @@ mod tests {
             PackInfo::new("acme/inherits"),
         ];
 
-        fn load() -> Result<Renderer, Refusal> {
+        fn load(_resources: &str) -> Result<Renderer, Refusal> {
             Ok(Renderer)
         }
 
-        fn new_pack(&self, pack: &str) -> Result<Box<dyn Pack>, Refusal> {
+        fn new_pack(&self, pack: &str, _resources: &str) -> Result<Box<dyn Pack>, Refusal> {
             let mode = match pack {
                 "acme/plain" => Mode::Plain,
                 "acme/reshape" => Mode::Reshapes,

@@ -13,6 +13,10 @@ extern "C" std::size_t rv_cpp_size_of_call(void) {
     return sizeof(RvCall);
 }
 
+extern "C" std::size_t rv_cpp_offset_of_call_resources(void) {
+    return offsetof(RvCall, resources);
+}
+
 extern "C" std::size_t rv_cpp_size_of_attach_args(void) {
     return sizeof(RvAttachArgs);
 }

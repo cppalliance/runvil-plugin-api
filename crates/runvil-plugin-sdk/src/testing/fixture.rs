@@ -374,7 +374,7 @@ unsafe fn tool_call(call: *mut RvCall, args: &RvToolCallArgs, breach: Breach) ->
     // SAFETY: the Host keeps the strings valid for the step.
     let (resources, section, entry, model) = unsafe {
         (
-            text(args.resources).to_owned(),
+            text((*call).resources).to_owned(),
             text(args.section).to_owned(),
             text(args.entry).to_owned(),
             text(args.model).to_owned(),

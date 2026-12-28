@@ -9,7 +9,16 @@
 //!
 //! # The contract
 //!
-//! - Every call passes an [`RvCall`] that names a verb. The Plugin owns
+//! - Every call passes an [`RvCall`] that names a verb and carries
+//!   `resources`: the Host's environment for this operation as UTF-8 JSON
+//!   object text (defaulting to `{}`), lent only for the entry call. The
+//!   Plugin copies what it keeps. Preparation captures `RV_PACK_NEW`'s
+//!   snapshot and reuses it across `RV_PACK_PREPARE` polls; a tool call
+//!   captures step 1's snapshot and reuses it across later steps.
+//!   Teardown, help, restore, and replay receive `{}` without consulting
+//!   live readers. Because resources can hold secrets, never log them or
+//!   quote them in errors.
+//! - The Plugin owns
 //!   five opaque pointers: `plugin` for the load, `plugin_host` for one
 //!   Host attachment, `plugin_run` for one execution, `pack_run` for one
 //!   Pack in that execution and `tool_call` for one tool call. The Host
@@ -620,7 +629,7 @@ pub const RV_OPAQUE: RvKind = 10;
 /// The contract's major version, which [`RvHost`] reports.
 pub const RV_API_MAJOR: u32 = 0;
 /// The contract's minor version, which [`RvHost`] reports.
-pub const RV_API_MINOR: u32 = 14;
+pub const RV_API_MINOR: u32 = 15;
 
 /// The most bytes in a name segment, a version, or a wire name.
 pub const RV_MAX_NAME: usize = 64;
@@ -850,8 +859,9 @@ pub struct RvLoadArgs {
     /// Inserts one Pack, once for each Pack the Plugin offers. No two
     /// Packs of one Plugin share a name.
     pub insert_pack: unsafe extern "C" fn(ctx: *mut c_void, info: *const RvPackInfo) -> RvStatus,
-    /// Application credential object as UTF-8 JSON, lent only for this load. Never log it.
-    pub credentials: RvStr,
+    /// Reserved slot formerly used for load credentials. Must be zeroed
+    /// (`ptr = NULL, len = 0`); read [`RvCall::resources`] instead.
+    pub reserved_credentials: RvStr,
 }
 
 /// The arguments of [`RV_HOST_ATTACH`].
@@ -867,8 +877,9 @@ pub struct RvAttachArgs {
     /// Declines this attachment at most once, with up to [`RV_MAX_LINE`]
     /// bytes of UTF-8. Returns [`RV_ERR_REFUSED`].
     pub refuse: unsafe extern "C" fn(ctx: *mut c_void, reason: RvStr) -> RvStatus,
-    /// Public settings for this Plugin as UTF-8 JSON, lent only for this attachment call.
-    pub settings: RvStr,
+    /// Reserved slot formerly used for attachment settings. Must be zeroed
+    /// (`ptr = NULL, len = 0`); read [`RvCall::resources`] instead.
+    pub reserved_settings: RvStr,
 }
 
 /// The arguments of [`RV_RUN_BEGIN`].
@@ -1069,12 +1080,9 @@ pub struct RvToolCallArgs {
     /// when it is absent, and its contents give way to the copy when it
     /// is there.
     pub file_copy: unsafe extern "C" fn(ctx: *mut c_void, from: RvStr, to: RvStr) -> RvStatus,
-    /// The Host's resources as they were when the call started: the JSON
-    /// text of an object with one key for each resource the Host
-    /// provides, such as `runvil/web-search`, and `{}` when it provides
-    /// none. Every step of one call gets the same text. Like `tool` and
-    /// `arguments`, it is valid for the step.
-    pub resources: RvStr,
+    /// Reserved slot formerly used for per-call resources. Must be zeroed
+    /// (`ptr = NULL, len = 0`); read [`RvCall::resources`] instead.
+    pub reserved_resources: RvStr,
     /// The waker of this call. Every step of one call gets the same one.
     /// Its `wake` takes the waker's own `ctx`, not the `ctx` of the step.
     pub waker: RvWaker,
@@ -1563,6 +1571,15 @@ pub struct RvCall {
     /// NULL going into [`RV_RUN_BEGIN`]. Its output on all execution Pack
     /// and tool verbs and [`RV_RUN_END`]. NULL otherwise.
     pub plugin_run: *mut c_void,
+    /// The Host's resources for this operation as UTF-8 JSON object text
+    /// (defaulting to `{}`), lent only for this entry call. Copy anything
+    /// kept past return. Never log it or quote it in errors.
+    ///
+    /// Live operations read one snapshot at operation start:
+    /// `RV_PACK_NEW`'s snapshot is reused on every `RV_PACK_PREPARE` poll,
+    /// and step 1's snapshot of `RV_TOOL_CALL` is reused on later steps.
+    /// Restore, replay, help, and teardown verbs receive `{}`.
+    pub resources: RvStr,
 }
 
 /// The shape of every Plugin entry point. The header declares the one a
@@ -1704,7 +1721,7 @@ mod tests {
     #[cfg(target_pointer_width = "64")]
     fn the_load_arguments_keep_their_layout() {
         assert_eq!(size_of::<RvLoadArgs>(), 56);
-        assert_eq!(offset_of!(RvLoadArgs, credentials), 40);
+        assert_eq!(offset_of!(RvLoadArgs, reserved_credentials), 40);
         assert_eq!(offset_of!(RvLoadArgs, size), 0);
         assert_eq!(offset_of!(RvLoadArgs, reserved), 4);
         assert_eq!(offset_of!(RvLoadArgs, ctx), 8);
@@ -1717,7 +1734,7 @@ mod tests {
     #[cfg(target_pointer_width = "64")]
     fn the_scope_arguments_keep_their_layout() {
         assert_eq!(size_of::<RvAttachArgs>(), 40);
-        assert_eq!(offset_of!(RvAttachArgs, settings), 24);
+        assert_eq!(offset_of!(RvAttachArgs, reserved_settings), 24);
         assert_eq!(offset_of!(RvAttachArgs, size), 0);
         assert_eq!(offset_of!(RvAttachArgs, reserved), 4);
         assert_eq!(offset_of!(RvAttachArgs, ctx), 8);
@@ -1799,7 +1816,7 @@ mod tests {
         assert_eq!(offset_of!(RvToolCallArgs, file_remove), 112);
         assert_eq!(offset_of!(RvToolCallArgs, file_rename), 120);
         assert_eq!(offset_of!(RvToolCallArgs, file_copy), 128);
-        assert_eq!(offset_of!(RvToolCallArgs, resources), 136);
+        assert_eq!(offset_of!(RvToolCallArgs, reserved_resources), 136);
         assert_eq!(offset_of!(RvToolCallArgs, waker), 152);
         assert_eq!(offset_of!(RvToolCallArgs, section), 168);
         assert_eq!(offset_of!(RvToolCallArgs, entry), 184);
@@ -1906,7 +1923,7 @@ mod tests {
     #[test]
     #[cfg(target_pointer_width = "64")]
     fn the_call_keeps_its_layout() {
-        assert_eq!(size_of::<RvCall>(), 64);
+        assert_eq!(size_of::<RvCall>(), 80);
         assert_eq!(offset_of!(RvCall, size), 0);
         assert_eq!(offset_of!(RvCall, verb), 4);
         assert_eq!(offset_of!(RvCall, host), 8);
@@ -1916,6 +1933,7 @@ mod tests {
         assert_eq!(offset_of!(RvCall, tool_call), 40);
         assert_eq!(offset_of!(RvCall, plugin_host), 48);
         assert_eq!(offset_of!(RvCall, plugin_run), 56);
+        assert_eq!(offset_of!(RvCall, resources), 64);
     }
 
     #[test]

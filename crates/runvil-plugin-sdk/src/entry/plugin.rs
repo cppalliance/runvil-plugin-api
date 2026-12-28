@@ -49,15 +49,19 @@ pub(super) unsafe fn load<P: Plugin>(call: *mut RvCall) -> RvStatus {
         Ok(args) => args,
         Err(status) => return status,
     };
-    // SAFETY: the Host owns the bytes until this load returns.
-    let Some(credentials) = (unsafe { super::read_str(args.credentials) }) else {
+    if args.reserved != 0 || !super::is_zero_str(args.reserved_credentials) {
         return RV_ERR_MISUSE;
+    }
+    // SAFETY: the Host owns `call->resources` until this load returns.
+    let resources = match unsafe { super::read_resources(call) } {
+        Ok(resources) => resources,
+        Err(status) => return status,
     };
-    let instance = match panic::catch_unwind(|| P::load_with(credentials)) {
+    let instance = match panic::catch_unwind(|| P::load(resources)) {
         Ok(Ok(instance)) => Box::new(instance),
         // SAFETY: `args` belongs to the open load call.
         Ok(Err(mut refusal)) => {
-            if credentials != "{}" {
+            if resources != "{}" {
                 refusal = Refusal::new("the Plugin declined its startup configuration");
             }
             // SAFETY: the refusal is borrowed on the load thread only.
@@ -66,7 +70,7 @@ pub(super) unsafe fn load<P: Plugin>(call: *mut RvCall) -> RvStatus {
         Err(payload) => {
             let refusal = Refusal::new(format!(
                 "the Plugin panicked while loading: {}",
-                if credentials == "{}" {
+                if resources == "{}" {
                     panic_message(&*payload).to_string()
                 } else {
                     "configuration rejected".to_owned()
@@ -194,7 +198,7 @@ mod tests {
         const NAME: &'static str = "counted";
         const VERSION: &'static str = "1.2.3";
 
-        fn load() -> Result<Counted, Refusal> {
+        fn load(_resources: &str) -> Result<Counted, Refusal> {
             COUNTED_LIVE.fetch_add(1, Ordering::SeqCst);
             Ok(Counted)
         }
@@ -212,7 +216,7 @@ mod tests {
         const NAME: &'static str = "undescribed";
         const VERSION: &'static str = "1";
 
-        fn load() -> Result<Undescribed, Refusal> {
+        fn load(_resources: &str) -> Result<Undescribed, Refusal> {
             UNDESCRIBED_LIVE.fetch_add(1, Ordering::SeqCst);
             Ok(Undescribed)
         }
@@ -233,7 +237,7 @@ mod tests {
         const VERSION: &'static str = "1";
         const PACKS: &'static [PackInfo] = &[PackInfo::new("acme/url")];
 
-        fn load() -> Result<Uninserted, Refusal> {
+        fn load(_resources: &str) -> Result<Uninserted, Refusal> {
             UNINSERTED_LIVE.fetch_add(1, Ordering::SeqCst);
             Ok(Uninserted)
         }
@@ -257,7 +261,7 @@ mod tests {
             PackInfo::new("acme/mail"),
         ];
 
-        fn load() -> Result<TwoPacks, Refusal> {
+        fn load(_resources: &str) -> Result<TwoPacks, Refusal> {
             Ok(TwoPacks)
         }
     }
@@ -268,7 +272,7 @@ mod tests {
         const NAME: &'static str = "declines";
         const VERSION: &'static str = "1";
 
-        fn load() -> Result<Declines, Refusal> {
+        fn load(_resources: &str) -> Result<Declines, Refusal> {
             Err(Refusal::new("no API key is configured"))
         }
     }
@@ -279,7 +283,7 @@ mod tests {
         const NAME: &'static str = "panics-on-load";
         const VERSION: &'static str = "1";
 
-        fn load() -> Result<PanicsOnLoad, Refusal> {
+        fn load(_resources: &str) -> Result<PanicsOnLoad, Refusal> {
             panic!("boom")
         }
     }
@@ -290,7 +294,7 @@ mod tests {
         const NAME: &'static str = "panics-on-drop";
         const VERSION: &'static str = "1";
 
-        fn load() -> Result<PanicsOnDrop, Refusal> {
+        fn load(_resources: &str) -> Result<PanicsOnDrop, Refusal> {
             Ok(PanicsOnDrop)
         }
     }
@@ -309,7 +313,7 @@ mod tests {
         const NAME: &'static str = "inert";
         const VERSION: &'static str = "1";
 
-        fn load() -> Result<Inert, Refusal> {
+        fn load(_resources: &str) -> Result<Inert, Refusal> {
             Ok(Inert)
         }
     }
@@ -352,7 +356,10 @@ mod tests {
             refuse: refuse_as_misuse,
             describe_plugin: describe_as_misuse,
             insert_pack: insert_as_misuse,
-            credentials: crate::entry::rv_str("{}"),
+            reserved_credentials: RvStr {
+                ptr: ptr::null(),
+                len: 0,
+            },
         }
     }
 
@@ -367,6 +374,7 @@ mod tests {
             tool_call: ptr::null_mut(),
             plugin_host: ptr::null_mut(),
             plugin_run: ptr::null_mut(),
+            resources: crate::entry::rv_str("{}"),
         }
     }
 
@@ -519,6 +527,54 @@ mod tests {
         );
         // SAFETY: the entry point checks `plugin` before freeing it.
         assert_eq!(unsafe { entry::<Inert>(&raw mut call) }, RV_ERR_MISUSE);
+    }
+
+    #[test]
+    fn non_zero_reserved_credentials_is_a_misuse() {
+        let host = host(size_field::<RvHost>(), RV_API_MAJOR, RV_API_MINOR);
+        let secret = "non-zero";
+        let args = RvLoadArgs {
+            reserved_credentials: RvStr {
+                ptr: secret.as_ptr().cast(),
+                len: secret.len(),
+            },
+            ..misuse_args(size_field::<RvLoadArgs>())
+        };
+        let mut call = call(RV_PLUGIN_LOAD, &raw const host, &raw const args);
+        // SAFETY: call, host, and args match the contract layout and outlive entry.
+        assert_eq!(unsafe { entry::<Inert>(&raw mut call) }, RV_ERR_MISUSE);
+        assert!(call.plugin.is_null());
+    }
+
+    #[test]
+    fn load_redacts_refusal_and_panic_when_resources_are_non_empty() {
+        struct SecretRefusal;
+        impl Plugin for SecretRefusal {
+            const NAME: &'static str = "secret-refusal";
+            const VERSION: &'static str = "1";
+            fn load(resources: &str) -> Result<Self, Refusal> {
+                Err(Refusal::new(format!("leaked {resources}")))
+            }
+        }
+        struct SecretPanic;
+        impl Plugin for SecretPanic {
+            const NAME: &'static str = "secret-panic";
+            const VERSION: &'static str = "1";
+            fn load(resources: &str) -> Result<Self, Refusal> {
+                panic!("leaked {resources}");
+            }
+        }
+        let secret = r#"{"token":"never-show"}"#;
+        let refused = testing::load_with::<SecretRefusal>(secret).unwrap_err();
+        let Failure::Refused(reason) = refused else {
+            panic!("expected refusal");
+        };
+        assert!(!reason.contains("never-show"));
+        let panicked = testing::load_with::<SecretPanic>(secret).unwrap_err();
+        let Failure::Refused(reason) = panicked else {
+            panic!("expected refusal");
+        };
+        assert!(!reason.contains("never-show"));
     }
 
     #[test]

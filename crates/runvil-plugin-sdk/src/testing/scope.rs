@@ -37,18 +37,24 @@ impl Loaded {
         self.attach_with("{}")
     }
 
-    /// Attach with the Plugin's public JSON settings.
+    /// Attach with the Host's JSON object resources.
     /// # Errors
     /// Returns the attachment refusal or protocol failure.
-    pub fn attach_with(&self, settings: &str) -> Result<Rc<Attachment<'_>>, Failure> {
-        let mut call = new_call(RV_HOST_ATTACH, self.plugin);
+    pub fn attach_with(&self, resources: &str) -> Result<Rc<Attachment<'_>>, Failure> {
+        let mut call = RvCall {
+            resources: crate::entry::rv_str(resources),
+            ..new_call(RV_HOST_ATTACH, self.plugin)
+        };
         let (status, mut session) = session::open(Verb::Attach, |ctx| {
             let args = RvAttachArgs {
                 size: size_field::<RvAttachArgs>(),
                 reserved: 0,
                 ctx,
                 refuse: refuse_attach,
-                settings: crate::entry::rv_str(settings),
+                reserved_settings: RvStr {
+                    ptr: std::ptr::null(),
+                    len: 0,
+                },
             };
             call.args = (&raw const args).cast();
             // SAFETY: `load_entry` requires a conforming entry. The
@@ -71,12 +77,23 @@ impl<'a> Attachment<'a> {
         }
     }
 
-    /// Sends `RV_RUN_BEGIN` for one execution on this Host.
+    /// Sends `RV_RUN_BEGIN` for one execution on this Host with `"{}"` resources.
     ///
     /// # Errors
     /// Returns the Plugin's refusal, misuse or unexpected status.
     pub fn begin_run(self: &Rc<Self>) -> Result<Rc<Run<'a>>, Failure> {
-        let mut call = self.new_call(RV_RUN_BEGIN);
+        self.begin_run_with("{}")
+    }
+
+    /// Sends `RV_RUN_BEGIN` for one execution on this Host with `resources`.
+    ///
+    /// # Errors
+    /// Returns the Plugin's refusal, misuse or unexpected status.
+    pub fn begin_run_with(self: &Rc<Self>, resources: &str) -> Result<Rc<Run<'a>>, Failure> {
+        let mut call = RvCall {
+            resources: crate::entry::rv_str(resources),
+            ..self.new_call(RV_RUN_BEGIN)
+        };
         let (status, mut session) = session::open(Verb::Begin, |ctx| {
             let args = RvRunBeginArgs {
                 size: size_field::<RvRunBeginArgs>(),

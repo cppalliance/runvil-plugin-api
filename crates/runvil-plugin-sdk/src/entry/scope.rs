@@ -35,18 +35,23 @@ pub(super) unsafe fn attach<P: Plugin>(call: &mut RvCall) -> RvStatus {
         Ok(args) => args,
         Err(status) => return status,
     };
-    if args.reserved != 0 || !call.plugin_host.is_null() || !call.plugin_run.is_null() {
+    if args.reserved != 0
+        || !super::is_zero_str(args.reserved_settings)
+        || !call.plugin_host.is_null()
+        || !call.plugin_run.is_null()
+    {
         return RV_ERR_MISUSE;
     }
     // SAFETY: the Host keeps the load of `P` alive through detach.
     let Some(plugin) = (unsafe { call.plugin.cast::<P>().as_ref() }) else {
         return RV_ERR_MISUSE;
     };
-    // SAFETY: the Host lends its settings for this call.
-    let Some(settings) = (unsafe { super::read_str(args.settings) }) else {
-        return RV_ERR_MISUSE;
+    // SAFETY: the Host lends `call->resources` for this call.
+    let resources = match unsafe { super::read_resources(call) } {
+        Ok(resources) => resources,
+        Err(status) => return status,
     };
-    match construct("attaching a Host", || plugin.attach_with(settings)) {
+    match construct("attaching a Host", || plugin.attach_host(resources)) {
         Ok(Some(host)) => call.plugin_host = Box::into_raw(Box::new(Host(host))).cast(),
         Ok(None) => {}
         // SAFETY: these are the open attachment's callback and context.
@@ -72,7 +77,12 @@ pub(super) unsafe fn begin(call: &mut RvCall) -> RvStatus {
     let Some(host) = (unsafe { call.plugin_host.cast::<Host>().as_ref() }) else {
         return RV_OK;
     };
-    match construct("beginning a run", || host.0.begin_run()) {
+    // SAFETY: the Host lends `call->resources` for this call.
+    let resources = match unsafe { super::read_resources(call) } {
+        Ok(resources) => resources,
+        Err(status) => return status,
+    };
+    match construct("beginning a run", || host.0.begin_run(resources)) {
         Ok(run) => call.plugin_run = Box::into_raw(Box::new(Run(run))).cast(),
         // SAFETY: these are the open run's callback and context.
         Err(reason) => return unsafe { refuse(args.refuse, args.ctx, &reason) },

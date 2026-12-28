@@ -157,12 +157,17 @@ pub trait Pack: Send + Sync + 'static {
     /// Pack. The list stays fixed for the run.
     fn tools(&self) -> Vec<ToolInfo>;
 
-    /// Return a future when tools depend on discovery. Publish the catalog
-    /// before resolving with public, journal-safe metadata (null if unused).
-    /// Dropping the future cancels only this wait. Static Packs return None.
+    /// Return a future when tools depend on discovery. `resources` holds
+    /// the Host's JSON object snapshot captured at `RV_PACK_NEW` (`"{}"`
+    /// when empty or restoring), reused across every `RV_PACK_PREPARE`
+    /// poll. Copy anything kept past return; never log it. Publish the
+    /// catalog before resolving with public, journal-safe metadata (null
+    /// if unused). Dropping the future cancels only this wait. Static
+    /// Packs return None.
     fn prepare(
         &self,
         _mode: Preparation,
+        _resources: &str,
     ) -> Option<BoxFuture<'static, Result<serde_json::Value, Refusal>>> {
         None
     }
@@ -308,7 +313,7 @@ pub trait Pack: Send + Sync + 'static {
 /// the context from what the Host lends for the call, and a Pack keeps
 /// none of it past the call. A later version adds facts as new fields, so
 /// a Pack reads the fields it names and matches no other way.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct RenderContext<'a> {
     /// The section entry, the value a prompt's Lua reads as `sys.id`.
@@ -320,14 +325,43 @@ pub struct RenderContext<'a> {
     /// unknown support. The prompt selects effort and thinking budget
     /// separately. Ignore unfamiliar keys so the Host can add facts later.
     pub model: &'a str,
+    resources: &'a str,
+}
+
+impl std::fmt::Debug for RenderContext<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RenderContext")
+            .field("entry", &self.entry)
+            .field("model", &self.model)
+            .finish_non_exhaustive()
+    }
 }
 
 impl<'a> RenderContext<'a> {
-    /// A context for the section entry `entry` and the model `model`, for
-    /// a Pack author who calls [`Pack::render`] in a test without a Host.
+    /// A context for the section entry `entry` and the model `model`, with
+    /// `"{}"` resources, for a Pack author who calls [`Pack::render`] in a
+    /// test without a Host.
     #[must_use]
     pub fn new(entry: &'a str, model: &'a str) -> RenderContext<'a> {
-        RenderContext { entry, model }
+        RenderContext {
+            entry,
+            model,
+            resources: "{}",
+        }
+    }
+
+    /// Sets the Host's JSON object resources lent for this render.
+    #[must_use]
+    pub fn with_resources(mut self, resources: &'a str) -> RenderContext<'a> {
+        self.resources = resources;
+        self
+    }
+
+    /// The Host's resources for this render as UTF-8 JSON object text.
+    /// The text can hold secrets; never log it or quote it in errors.
+    #[must_use]
+    pub fn resources(&self) -> &'a str {
+        self.resources
     }
 }
 

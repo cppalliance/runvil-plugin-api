@@ -25,11 +25,11 @@ impl Plugin for Hello {
     const PACKS: &'static [PackInfo] =
         &[PackInfo::new("acme/hello").description("Greets whoever runs the prompt")];
 
-    fn load() -> Result<Hello, Refusal> {
+    fn load(_resources: &str) -> Result<Hello, Refusal> {
         Ok(Hello)
     }
 
-    fn new_pack(&self, _pack: &str) -> Result<Box<dyn Pack>, Refusal> {
+    fn new_pack(&self, _pack: &str, _resources: &str) -> Result<Box<dyn Pack>, Refusal> {
         Ok(Box::new(Greeter))
     }
 

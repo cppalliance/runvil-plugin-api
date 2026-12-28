@@ -10,7 +10,7 @@ The contract between a runvil Host and its Plugins: a C header, the raw Rust mir
 
 ## Configuration and catalog preparation
 
-A Host supplies one immutable JSON credential object through `Plugin::load_with`. Every trusted Plugin can read it before attachment. Parse only the entries you use and keep credentials out of errors and Debug output. Use `attach_with` for per-Host settings. The defaults preserve ordinary `load` and `attach_host` implementations.
+Every `RvCall` carries `resources`: the Host's environment as UTF-8 JSON object text (`"{}"` when empty), lent only for that entry call. Every trusted Plugin can read it across load, attachment, run start, Pack creation, preparation, rendering, and tool invocation. Parse only the entries you use and keep resources out of errors and `Debug` output. Restore, replay, help, and teardown receive `"{}"`.
 
 A static Pack implements `tools` and is ready immediately. A Pack with a dynamic catalog returns a future from `prepare`. Wait for initial discovery when required, take only complete listings for extras, and reconstruct a recorded catalog without I/O on restore. Publish public metadata only. The Host polls `RV_PACK_PREPARE` after a pending creation and calls `RV_PACK_DELETE` even if it cancels the wait.
 
@@ -49,11 +49,11 @@ edition = "2024"
 crate-type = ["cdylib"]
 
 [dependencies]
-runvil-plugin-sdk = { git = "https://github.com/cppalliance/runvil-plugin-api", version = "0.14" }
+runvil-plugin-sdk = { git = "https://github.com/cppalliance/runvil-plugin-api", version = "0.15" }
 serde_json = "1"
 
 [dev-dependencies]
-runvil-plugin-sdk = { git = "https://github.com/cppalliance/runvil-plugin-api", version = "0.14", features = ["test-support"] }
+runvil-plugin-sdk = { git = "https://github.com/cppalliance/runvil-plugin-api", version = "0.15", features = ["test-support"] }
 ```
 
 `src/lib.rs`:
@@ -73,11 +73,11 @@ impl Plugin for Acme {
     const PACKS: &'static [PackInfo] =
         &[PackInfo::new("acme/hello").description("Greets whoever runs the prompt")];
 
-    fn load() -> Result<Acme, Refusal> {
+    fn load(_resources: &str) -> Result<Acme, Refusal> {
         Ok(Acme)
     }
 
-    fn new_pack(&self, _pack: &str) -> Result<Box<dyn Pack>, Refusal> {
+    fn new_pack(&self, _pack: &str, _resources: &str) -> Result<Box<dyn Pack>, Refusal> {
         Ok(Box::new(Greeter))
     }
 
@@ -125,8 +125,8 @@ export_plugin!(Acme);
 
 `Plugin::load` creates state shared across Hosts, such as a connection pool. The default `Plugin::attach_host` returns `Ok(None)` so execution uses `Plugin::new_pack` as in the example. To keep separate Host and execution state, return `Ok(Some(host))` and implement two traits:
 
-- `PluginHost::begin_run(&self) -> Result<Box<dyn PluginRun>, Refusal>` creates one run on this attachment. A refusal applies to this Plugin's Packs in this execution.
-- `PluginRun::new_pack(&self, pack: &str) -> Result<Box<dyn Pack>, Refusal>` creates an instance for each requested Pack. A refusal affects that Pack.
+- `PluginHost::begin_run(&self, resources: &str) -> Result<Box<dyn PluginRun>, Refusal>` creates one run on this attachment. A refusal applies to this Plugin's Packs in this execution.
+- `PluginRun::new_pack(&self, pack: &str, resources: &str) -> Result<Box<dyn Pack>, Refusal>` creates an instance for each requested Pack. A refusal affects that Pack.
 
 Both traits require `Send + Sync + 'static`. Clone only the parent data each child uses through `Arc<T>`. Use `Drop` for cleanup. One Host can detach while another continues. See the [two-Pack fixture](crates/runvil-plugin-sdk/tests/lifetimes.rs) for an example.
 
@@ -241,15 +241,15 @@ In C, `RvPackObserveReplayArgs` carries the original tool, arguments, caller, se
 
 ## Writing a Plugin in C or C++
 
-`RvCall` appends `plugin_host` and `plugin_run` after `tool_call`. The Plugin owns the state. `RV_HOST_ATTACH` takes `RvAttachArgs` and may set `plugin_host`. `RV_RUN_BEGIN` takes `RvRunBeginArgs` and may set `plugin_run`. Each has its own `ctx` and `refuse`. The Host returns these pointers on Pack creation, render, open, tool steps, cancellation and deletion. Every successful begin gets one `RV_RUN_END` and every successful attachment gets one `RV_HOST_DETACH`, even for NULL state. Both teardown verbs take NULL `args`.
+`RvCall` appends `plugin_host`, `plugin_run`, and `resources` after `tool_call`. The Plugin owns the state handles; `resources` is lent only for the entry call as UTF-8 JSON object text (`"{}"` when empty, or on restore, replay, help, and teardown). `RvLoadArgs.reserved_credentials`, `RvAttachArgs.reserved_settings`, and `RvToolCallArgs.reserved_resources` are retired zeroed slots that preserve field positions. `RV_HOST_ATTACH` takes `RvAttachArgs` and may set `plugin_host`. `RV_RUN_BEGIN` takes `RvRunBeginArgs` and may set `plugin_run`. Each has its own `ctx` and `refuse`. The Host returns these pointers on Pack creation, render, open, tool steps, cancellation and deletion. Every successful begin gets one `RV_RUN_END` and every successful attachment gets one `RV_HOST_DETACH`, even for NULL state. Both teardown verbs take NULL `args`.
 
 `RV_PACK_HELP` uses only `plugin`. An empty `RvPackHelpArgs.tool` requests Markdown through `set_help` and generic schemas through `add_tool`, with the same validation as Pack creation. A named tool requests only its Markdown notes.
 
-Include `runvil_plugin.h` and define `RvStatus runvil_plugin(RvCall *call)`. The header's opening comment is the whole contract: the verbs, who calls what on which thread, and what the Plugin must free on every path. The functions a Plugin may call back come with the verb they serve, in its arguments struct behind `call->args` (an `RvLoadArgs` for `RV_PLUGIN_LOAD`, an `RvPackNewArgs` for `RV_PACK_NEW`, an `RvPackRenderArgs` for `RV_PACK_RENDER`, an `RvToolCallArgs` for `RV_TOOL_CALL`), and each takes that struct's `ctx` first. A step of a tool call makes one file request through one of the nine file functions in its `RvToolCallArgs`, such as `file_read` or `file_write`, and returns `RV_PENDING`, and the call's next step finds the answer behind `answer` in its own `RvToolCallArgs`. A step that returns `RV_PENDING` without a file request parks its call, and the Host owes it no step until a wake. So such a step first calls `args->waker.wake(args->waker.ctx)` when it wants the next step right away, or a thread of the Plugin makes that call later, when what the tool call waits for is there. `wake` takes the `ctx` of its own `RvWaker` and not the step's, and it is the one function a Plugin may call on any thread, until `RV_PLUGIN_UNLOAD` returns. `caller` (`RV_CALLER_MODEL` or `RV_CALLER_SCRIPT`), `section`, `entry`, `model`, and `resources` in the same `RvToolCallArgs` tell the step who asked for the call, which section and entry made it, the JSON text describing the round's model on a model call, and the JSON text of what the Host offers every Plugin. A Plugin that shapes its tools for a model answers `RV_PACK_RENDER`: its `RvPackRenderArgs` holds the section entry in `entry`, the model as JSON text in `model`, the tools the section offered in `offered` and `offered_len`, and the functions `add_tool` and `refuse`. The Plugin calls `add_tool` once for each tool the model is shown and returns `RV_OK`. A Plugin that does not render answers `RV_ERR_UNSUPPORTED`, and the model is shown the offered tools as they are. `tests/c-layout` compiles the header as C99 and as C++ on every CI run.
+Include `runvil_plugin.h` and define `RvStatus runvil_plugin(RvCall *call)`. The header's opening comment is the whole contract: the verbs, who calls what on which thread, and what the Plugin must free on every path. The functions a Plugin may call back come with the verb they serve, in its arguments struct behind `call->args` (an `RvLoadArgs` for `RV_PLUGIN_LOAD`, an `RvPackNewArgs` for `RV_PACK_NEW`, an `RvPackRenderArgs` for `RV_PACK_RENDER`, an `RvToolCallArgs` for `RV_TOOL_CALL`), and each takes that struct's `ctx` first. A step of a tool call makes one file request through one of the nine file functions in its `RvToolCallArgs`, such as `file_read` or `file_write`, and returns `RV_PENDING`, and the call's next step finds the answer behind `answer` in its own `RvToolCallArgs`. A step that returns `RV_PENDING` without a file request parks its call, and the Host owes it no step until a wake. So such a step first calls `args->waker.wake(args->waker.ctx)` when it wants the next step right away, or a thread of the Plugin makes that call later, when what the tool call waits for is there. `wake` takes the `ctx` of its own `RvWaker` and not the step's, and it is the one function a Plugin may call on any thread, until `RV_PLUGIN_UNLOAD` returns. `caller` (`RV_CALLER_MODEL` or `RV_CALLER_SCRIPT`), `section`, `entry`, and `model` in the same `RvToolCallArgs` tell the step who asked for the call, which section and entry made it, and the JSON text describing the round's model on a model call; `call->resources` carries the JSON text of what the Host offers every Plugin. A Plugin that shapes its tools for a model answers `RV_PACK_RENDER`: its `RvPackRenderArgs` holds the section entry in `entry`, the model as JSON text in `model`, the tools the section offered in `offered` and `offered_len`, and the functions `add_tool` and `refuse`. The Plugin calls `add_tool` once for each tool the model is shown and returns `RV_OK`. A Plugin that does not render answers `RV_ERR_UNSUPPORTED`, and the model is shown the offered tools as they are. `tests/c-layout` compiles the header as C99 and as C++ on every CI run.
 
 ## Versions
 
-The contract's version is `RV_API_MAJOR`.`RV_API_MINOR`, and `runvil-plugin-sys` has the same version number. While the major version is 0, each version is its own contract, so a Plugin built for 0.14 loads only in a Host that speaks exactly 0.14. From 1.0, minor versions only add, and a Plugin built for 1.n loads in any Host that speaks 1.n or later.
+The contract's version is `RV_API_MAJOR`.`RV_API_MINOR`, and `runvil-plugin-sys` has the same version number. While the major version is 0, each version is its own contract, so a Plugin built for 0.15 loads only in a Host that speaks exactly 0.15. From 1.0, minor versions only add, and a Plugin built for 1.n loads in any Host that speaks 1.n or later.
 
 Cargo allows one package per `links` value in a build, and `runvil-plugin-sys` sets `links = "runvil_plugin"`, so a Host can never link two versions of the contract into one binary.
 

@@ -18,11 +18,11 @@
 //!     const VERSION: &'static str = env!("CARGO_PKG_VERSION");
 //!     const PACKS: &'static [PackInfo] = &[PackInfo::new("acme/hello")];
 //!
-//!     fn load() -> Result<Hello, Refusal> {
+//!     fn load(_resources: &str) -> Result<Hello, Refusal> {
 //!         Ok(Hello)
 //!     }
 //!
-//!     fn new_pack(&self, _pack: &str) -> Result<Box<dyn Pack>, Refusal> {
+//!     fn new_pack(&self, _pack: &str, _resources: &str) -> Result<Box<dyn Pack>, Refusal> {
 //!         Ok(Box::new(Greeter))
 //!     }
 //!
@@ -192,52 +192,41 @@ pub trait Plugin: Send + Sync + Sized + 'static {
     const PACKS: &'static [PackInfo] = &[];
 
     /// Makes the instance, once, on the thread the Host loads the Plugin
-    /// on. What every run shares, such as a connection pool, belongs in
-    /// it.
+    /// on, with the Host's startup resources as UTF-8 JSON object text
+    /// (`"{}"` when empty). Copy only the entries needed by this Plugin.
+    /// Never log `resources` or quote it in errors. What every run shares,
+    /// such as a connection pool, belongs in it.
     ///
     /// # Errors
     /// Returns a [`Refusal`] to decline the load; the Host reports its
     /// reason and never unloads the Plugin.
-    fn load() -> Result<Self, Refusal>;
+    fn load(resources: &str) -> Result<Self, Refusal>;
 
-    /// Load with the application's immutable JSON credential object. Copy only
-    /// the entries needed by this Plugin. Never log the input or quote it in errors.
-    /// # Errors
-    /// Decline invalid configuration before any Host attaches.
-    fn load_with(_credentials: &str) -> Result<Self, Refusal> {
-        Self::load()
-    }
-
-    /// Attach with this Plugin's public JSON settings for one Host.
-    /// # Errors
-    /// Decline settings that cannot be enforced.
-    fn attach_with(&self, settings: &str) -> Result<Option<Box<dyn PluginHost>>, Refusal> {
-        if settings != "{}" {
-            return Err(Refusal::new("this Plugin accepts no Host settings"));
-        }
-        self.attach_host()
-    }
-
-    /// Attaches one Host, including when this Plugin offers zero Packs.
-    /// The default `Ok(None)` uses [`Plugin::new_pack`] directly. Return
-    /// `Ok(Some(host))` to make Packs through [`PluginRun::new_pack`].
+    /// Attaches one Host with that Host's resources as UTF-8 JSON object
+    /// text (`"{}"` when empty), including when this Plugin offers zero
+    /// Packs. The default `Ok(None)` uses [`Plugin::new_pack`] directly.
+    /// Return `Ok(Some(host))` to make Packs through [`PluginRun::new_pack`].
     /// Return promptly on any thread.
     ///
     /// # Errors
     /// A refusal makes the Plugin unavailable to this Host.
-    fn attach_host(&self) -> Result<Option<Box<dyn PluginHost>>, Refusal> {
+    fn attach_host(&self, resources: &str) -> Result<Option<Box<dyn PluginHost>>, Refusal> {
+        let _ = resources;
         Ok(None)
     }
 
     /// Makes one run's instance of the Pack named `pack`, one of
-    /// [`Plugin::PACKS`]. The Host calls it while it prepares a run, on
-    /// any thread, so it returns promptly: it does not block and does no
-    /// I/O. Implement it for stateless attachments. The default refuses.
+    /// [`Plugin::PACKS`], with the operation's resources as UTF-8 JSON
+    /// object text (`"{}"` when empty or restoring). The Host calls it
+    /// while it prepares a run, on any thread, so it returns promptly: it
+    /// does not block and does no I/O. Implement it for stateless
+    /// attachments. The default refuses.
     ///
     /// # Errors
     /// Returns a [`Refusal`], whose reason a model can read, when the run
     /// goes without the Pack.
-    fn new_pack(&self, pack: &str) -> Result<Box<dyn Pack>, Refusal> {
+    fn new_pack(&self, pack: &str, resources: &str) -> Result<Box<dyn Pack>, Refusal> {
+        let _ = resources;
         Err(Refusal::new(format!(
             "the Plugin {} makes no instance of the Pack {pack}",
             Self::NAME
@@ -274,23 +263,26 @@ pub trait Plugin: Send + Sync + Sized + 'static {
 /// One Host's attachment. Dropped after all its executions finish.
 pub trait PluginHost: Send + Sync + 'static {
     /// Begins a distinct run for each execution that uses this Plugin,
-    /// at the first eligible Pack. Runs may overlap on the same Host.
+    /// at the first eligible Pack, with the run's resources as UTF-8 JSON
+    /// object text (`"{}"` when empty). Runs may overlap on the same Host.
     /// Return promptly on any thread.
     ///
     /// # Errors
     /// A refusal applies to all this Plugin's Packs in this execution.
-    fn begin_run(&self) -> Result<Box<dyn PluginRun>, Refusal>;
+    fn begin_run(&self, resources: &str) -> Result<Box<dyn PluginRun>, Refusal>;
 }
 
 /// State shared by this Plugin's Packs in one execution. Dropped after
 /// all its Pack instances, including when every creation fails.
 pub trait PluginRun: Send + Sync + 'static {
-    /// Makes one instance of `pack` from [`Plugin::PACKS`]. Return
-    /// promptly on any thread, without blocking or doing I/O.
+    /// Makes one instance of `pack` from [`Plugin::PACKS`] with the
+    /// operation's resources as UTF-8 JSON object text (`"{}"` when empty
+    /// or restoring). Return promptly on any thread, without blocking or
+    /// doing I/O.
     ///
     /// # Errors
     /// A refusal skips this Pack in this execution.
-    fn new_pack(&self, pack: &str) -> Result<Box<dyn Pack>, Refusal>;
+    fn new_pack(&self, pack: &str, resources: &str) -> Result<Box<dyn Pack>, Refusal>;
 }
 
 /// The reason a Plugin declined an operation, for the Host to report.
