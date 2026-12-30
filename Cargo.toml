@@ -5,7 +5,7 @@ members = ["crates/*", "tests/c-layout", "examples/*"]
 [workspace.package]
 edition = "2024"
 license = "BSL-1.0"
-repository = "https://github.com/cppalliance/runvil-plugin-api"
+repository = "https://github.com/cppalliance/runvil-core"
 
 [workspace.dependencies]
 runvil-plugin-sys = { path = "crates/runvil-plugin-sys" }
